@@ -6,10 +6,10 @@
 //! build and test it through the tinybrowser workspace.
 
 use html5ever::ParseOpts;
-use html5ever::tokenizer::TokenizerOpts;
-use html5ever::tree_builder::TreeBuilderOpts;
+use html5ever::tokenizer::{Tokenizer, TokenizerOpts};
+use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts};
 use std::borrow::Cow;
-use std::cell::{Cell, Ref, RefCell, RefMut};
+use std::cell::{Cell, Ref, RefCell};
 
 use blitz_dom::node::Attribute;
 use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId};
@@ -51,8 +51,45 @@ impl HtmlParserProvider for HtmlProvider {
     }
 }
 
-pub struct DocumentHtmlParser<'m, 'doc> {
-    document_mutator: RefCell<&'m mut DocumentMutator<'doc>>,
+/// A borrow of the document mutator that a parser can hand operations to.
+///
+/// A streaming parser outlives the `&mut DocumentMutator` it starts with, so
+/// the sink never stores that borrow itself; it stores a handle which opens
+/// the mutator only for the duration of one tree-builder callback.
+pub trait DocMutator {
+    fn with_mutator<R>(&self, f: impl FnOnce(&mut DocumentMutator<'_>) -> R) -> R;
+
+    // https://github.com/servo/html5ever/blob/main/markup5ever/interface/tree_builder.rs — `TreeSink::elem_name` returns a borrow tied to `&self`, so a handle whose names live behind a `RefCell` stages the name and lends it for the call.
+    fn with_elem_name(&self, id: NodeId) -> Ref<'_, QualName>;
+}
+
+pub struct BorrowedMutator<'m, 'doc> {
+    mutator: RefCell<&'m mut DocumentMutator<'doc>>,
+}
+
+impl<'m, 'doc> BorrowedMutator<'m, 'doc> {
+    pub fn new(mutr: &'m mut DocumentMutator<'doc>) -> Self {
+        Self {
+            mutator: RefCell::new(mutr),
+        }
+    }
+}
+
+impl DocMutator for BorrowedMutator<'_, '_> {
+    fn with_mutator<R>(&self, f: impl FnOnce(&mut DocumentMutator<'_>) -> R) -> R {
+        f(&mut *self.mutator.borrow_mut())
+    }
+
+    fn with_elem_name(&self, id: NodeId) -> Ref<'_, QualName> {
+        Ref::map(self.mutator.borrow(), |mutr| {
+            mutr.element_name(id)
+                .expect("TreeSink::elem_name called on a node which is not an element!")
+        })
+    }
+}
+
+pub struct DocumentHtmlParser<H: DocMutator> {
+    document_mutator: H,
 
     /// Errors that occurred during parsing.
     pub errors: RefCell<Vec<Cow<'static, str>>>,
@@ -62,67 +99,93 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     pub is_xml: bool,
 }
 
-impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
+impl<'m, 'doc> DocumentHtmlParser<BorrowedMutator<'m, 'doc>> {
     #[track_caller]
-    /// Get a mutable borrow of the DocumentMutator
-    fn mutr(&self) -> RefMut<'_, &'m mut DocumentMutator<'doc>> {
-        self.document_mutator.borrow_mut()
+    pub fn new(mutr: &'m mut DocumentMutator<'doc>) -> DocumentHtmlParser<BorrowedMutator<'m, 'doc>> {
+        DocumentHtmlParser::from_handle(BorrowedMutator::new(mutr))
     }
 }
 
-impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
-    pub fn new(mutr: &'m mut DocumentMutator<'doc>) -> DocumentHtmlParser<'m, 'doc> {
+/// Detects documents without an XML or DOCTYPE declaration whose root `<html>` element
+/// declares the XHTML namespace (e.g. `<html xmlns="http://www.w3.org/1999/xhtml">`)
+fn root_element_has_xhtml_namespace(html: &str) -> bool {
+    let rest = html.trim_start_matches('\u{feff}').trim_start();
+    let Some(rest) = rest.strip_prefix("<html") else {
+        return false;
+    };
+    let Some(tag_end) = rest.find('>') else {
+        return false;
+    };
+    rest[..tag_end].contains("xmlns=\"http://www.w3.org/1999/xhtml\"")
+        || rest[..tag_end].contains("xmlns='http://www.w3.org/1999/xhtml'")
+}
+
+fn parser_quirks(mode: blitz_dom::StyleQuirksMode) -> QuirksMode {
+    match mode {
+        blitz_dom::StyleQuirksMode::Quirks => QuirksMode::Quirks,
+        blitz_dom::StyleQuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,
+        blitz_dom::StyleQuirksMode::NoQuirks => QuirksMode::NoQuirks,
+    }
+}
+
+fn style_quirks(mode: QuirksMode) -> blitz_dom::StyleQuirksMode {
+    match mode {
+        QuirksMode::Quirks => blitz_dom::StyleQuirksMode::Quirks,
+        QuirksMode::LimitedQuirks => blitz_dom::StyleQuirksMode::LimitedQuirks,
+        QuirksMode::NoQuirks => blitz_dom::StyleQuirksMode::NoQuirks,
+    }
+}
+
+impl<H: DocMutator> DocumentHtmlParser<H> {
+    pub fn from_handle(mutator: H) -> DocumentHtmlParser<H> {
         DocumentHtmlParser {
-            document_mutator: RefCell::new(mutr),
+            document_mutator: mutator,
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
         }
     }
 
-    /// Detects documents without an XML or DOCTYPE declaration whose root `<html>` element
-    /// declares the XHTML namespace (e.g. `<html xmlns="http://www.w3.org/1999/xhtml">`)
-    fn root_element_has_xhtml_namespace(html: &str) -> bool {
-        let rest = html.trim_start_matches('\u{feff}').trim_start();
-        let Some(rest) = rest.strip_prefix("<html") else {
-            return false;
-        };
-        let Some(tag_end) = rest.find('>') else {
-            return false;
-        };
-        rest[..tag_end].contains("xmlns=\"http://www.w3.org/1999/xhtml\"")
-            || rest[..tag_end].contains("xmlns='http://www.w3.org/1999/xhtml'")
+    /// Whether the document already has a document element child.
+    fn document_has_element(&self) -> bool {
+        self.document_mutator.with_mutator(|mutr| {
+            let root = mutr.doc.root_node().id;
+            mutr.child_ids(root).iter().any(|child| {
+                mutr.doc
+                    .get_node(*child)
+                    .is_some_and(|node| node.data.downcast_element().is_some())
+            })
+        })
     }
 
-    fn parser_quirks(mode: blitz_dom::StyleQuirksMode) -> QuirksMode {
-        match mode {
-            blitz_dom::StyleQuirksMode::Quirks => QuirksMode::Quirks,
-            blitz_dom::StyleQuirksMode::LimitedQuirks => QuirksMode::LimitedQuirks,
-            blitz_dom::StyleQuirksMode::NoQuirks => QuirksMode::NoQuirks,
-        }
+    /// Whether the document already has a doctype child: DOM permits at most
+    /// one (<https://dom.spec.whatwg.org/#concept-node-ensure-pre-insert-validity>).
+    fn document_has_doctype(&self) -> bool {
+        self.document_mutator.with_mutator(|mutr| {
+            let root = mutr.doc.root_node().id;
+            mutr.child_ids(root).iter().any(|child| {
+                mutr.doc
+                    .get_node(*child)
+                    .is_some_and(|node| matches!(node.data, blitz_dom::NodeData::Doctype { .. }))
+            })
+        })
     }
+}
 
-    fn style_quirks(mode: QuirksMode) -> blitz_dom::StyleQuirksMode {
-        match mode {
-            QuirksMode::Quirks => blitz_dom::StyleQuirksMode::Quirks,
-            QuirksMode::LimitedQuirks => blitz_dom::StyleQuirksMode::LimitedQuirks,
-            QuirksMode::NoQuirks => blitz_dom::StyleQuirksMode::NoQuirks,
-        }
-    }
-
+impl DocumentHtmlParser<BorrowedMutator<'_, '_>> {
     pub fn parse_into_mutator<'a, 'd>(mutr: &'a mut DocumentMutator<'d>, html: &str) {
         let is_xhtml_doc = html.starts_with("<?xml")
             || html.starts_with("<!DOCTYPE") && {
                 let first_line = html.lines().next().unwrap();
                 first_line.contains("XHTML") || first_line.contains("xhtml")
             }
-            || Self::root_element_has_xhtml_namespace(html);
+            || root_element_has_xhtml_namespace(html);
 
         if is_xhtml_doc {
-            Self::parse_xml_into_mutator(mutr, html);
+            DocumentHtmlParser::<BorrowedMutator<'a, 'd>>::parse_xml_into_mutator(mutr, html);
         } else {
             // Parse as HTML
-            let quirks_mode = Self::parser_quirks(mutr.doc.quirks_mode());
+            let quirks_mode = parser_quirks(mutr.doc.quirks_mode());
             let mut sink = DocumentHtmlParser::new(mutr);
             sink.is_xml = false;
             let opts = ParseOpts {
@@ -163,7 +226,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
         element_id: NodeId,
         html: &str,
     ) {
-        let quirks_mode = Self::parser_quirks(mutr.doc.quirks_mode());
+        let quirks_mode = parser_quirks(mutr.doc.quirks_mode());
         let sink = DocumentHtmlParser::new(mutr);
 
         let opts = ParseOpts {
@@ -202,37 +265,25 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
         mutr.append_children(destination, &child_ids);
         mutr.remove_and_drop_node(fragment_root_id);
     }
-
-    /// Whether the document already has a document element child.
-    fn document_has_element(&self) -> bool {
-        let mutr = self.mutr();
-        let root = mutr.doc.root_node().id;
-        mutr.child_ids(root).iter().any(|child| {
-            mutr.doc
-                .get_node(*child)
-                .is_some_and(|node| node.data.downcast_element().is_some())
-        })
-    }
-
-    /// Whether the document already has a doctype child: DOM permits at most
-    /// one (<https://dom.spec.whatwg.org/#concept-node-ensure-pre-insert-validity>).
-    fn document_has_doctype(&self) -> bool {
-        let mutr = self.mutr();
-        let root = mutr.doc.root_node().id;
-        mutr.child_ids(root).iter().any(|child| {
-            mutr.doc
-                .get_node(*child)
-                .is_some_and(|node| matches!(node.data, blitz_dom::NodeData::Doctype { .. }))
-        })
-    }
 }
 
-impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
+/// Create the streaming tokenizer/tree-builder pair for a document handle.
+pub fn streaming_tokenizer<H: DocMutator + 'static>(
+    handle: H,
+    opts: ParseOpts,
+) -> Tokenizer<TreeBuilder<NodeId, DocumentHtmlParser<H>>> {
+    let sink = DocumentHtmlParser::from_handle(handle);
+    let tree_builder = TreeBuilder::new(sink, opts.tree_builder);
+    Tokenizer::new(tree_builder, opts.tokenizer)
+}
+
+impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
     type Output = ();
 
     // we use the ID of the nodes in the tree as the handle
     type Handle = NodeId;
 
+    // https://github.com/servo/html5ever/blob/main/markup5ever/interface/tree_builder.rs — `ElemName` must deref to `QualName`; the mutator handle lends it for the length of the callback.
     type ElemName<'a>
         = Ref<'a, QualName>
     where
@@ -251,19 +302,18 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         // (`innerHTML`) share a live document whose error store must not grow
         // across parses.
         if self.is_xml {
-            self.mutr().doc.push_parse_error(msg.into_owned());
+            self.document_mutator
+                .with_mutator(|mutr| mutr.doc.push_parse_error(msg.into_owned()));
         }
     }
 
     fn get_document(&self) -> Self::Handle {
-        self.document_mutator.borrow().doc.root_node().id
+        self.document_mutator
+            .with_mutator(|mutr| mutr.doc.root_node().id)
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
-        Ref::map(self.document_mutator.borrow(), |docm| {
-            docm.element_name(*target)
-                .expect("TreeSink::elem_name called on a node which is not an element!")
-        })
+        self.document_mutator.with_elem_name(*target)
     }
 
     fn create_element(
@@ -273,11 +323,13 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         _flags: ElementFlags,
     ) -> Self::Handle {
         let attrs = attrs.into_iter().map(html5ever_to_blitz_attr).collect();
-        self.mutr().create_element(name, attrs)
+        self.document_mutator
+            .with_mutator(|mutr| mutr.create_element(name, attrs))
     }
 
     fn create_comment(&self, text: StrTendril) -> Self::Handle {
-        self.mutr().create_comment_node(&text)
+        self.document_mutator
+            .with_mutator(|mutr| mutr.create_comment_node(&text))
     }
 
     fn create_pi(&self, target: StrTendril, data: StrTendril) -> Self::Handle {
@@ -292,63 +344,62 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         if target.eq_ignore_ascii_case("xml") && !self.document_has_element() {
             return self.get_document();
         }
-        self.mutr()
-            .create_processing_instruction_node(&target, &data)
+        self.document_mutator
+            .with_mutator(|mutr| mutr.create_processing_instruction_node(&target, &data))
     }
 
     fn append(&self, parent_id: &Self::Handle, child: NodeOrText<Self::Handle>) {
         let document = self.get_document();
-        match child {
+        self.document_mutator.with_mutator(|mutr| match child {
             NodeOrText::AppendNode(id) => {
                 if id == document {
                     return;
                 }
-                self.mutr().append_children(*parent_id, &[id])
+                mutr.append_children(*parent_id, &[id])
             }
             // If content to append is text, first attempt to append it to the last child of parent.
             // Else create a new text node and append it to the parent
             NodeOrText::AppendText(text) => {
-                let last_child_id = self.mutr().last_child_id(*parent_id);
+                let last_child_id = mutr.last_child_id(*parent_id);
                 let has_appended = if let Some(id) = last_child_id {
-                    self.mutr().append_text_to_node(id, &text).is_ok()
+                    mutr.append_text_to_node(id, &text).is_ok()
                 } else {
                     false
                 };
                 if !has_appended {
-                    let new_child_id = self.mutr().create_text_node(&text);
-                    self.mutr().append_children(*parent_id, &[new_child_id]);
+                    let new_child_id = mutr.create_text_node(&text);
+                    mutr.append_children(*parent_id, &[new_child_id]);
                 }
             }
-        }
+        })
     }
 
     // Note: The tree builder promises we won't have a text node after the insertion point.
     // https://github.com/servo/html5ever/blob/main/rcdom/lib.rs#L338
     fn append_before_sibling(&self, sibling_id: &Self::Handle, new_node: NodeOrText<Self::Handle>) {
         let document = self.get_document();
-        match new_node {
+        self.document_mutator.with_mutator(|mutr| match new_node {
             NodeOrText::AppendNode(id) => {
                 if id == document {
                     return;
                 }
-                self.mutr().insert_nodes_before(*sibling_id, &[id])
+                mutr.insert_nodes_before(*sibling_id, &[id])
             }
             // If content to append is text, first attempt to append it to the node before sibling_node
             // Else create a new text node and insert it before sibling_node
             NodeOrText::AppendText(text) => {
-                let previous_sibling_id = self.mutr().previous_sibling_id(*sibling_id);
+                let previous_sibling_id = mutr.previous_sibling_id(*sibling_id);
                 let has_appended = if let Some(id) = previous_sibling_id {
-                    self.mutr().append_text_to_node(id, &text).is_ok()
+                    mutr.append_text_to_node(id, &text).is_ok()
                 } else {
                     false
                 };
                 if !has_appended {
-                    let new_child_id = self.mutr().create_text_node(&text);
-                    self.mutr()
-                        .insert_nodes_before(*sibling_id, &[new_child_id]);
+                    let new_child_id = mutr.create_text_node(&text);
+                    mutr.insert_nodes_before(*sibling_id, &[new_child_id]);
                 }
             }
-        };
+        });
     }
 
     fn append_based_on_parent_node(
@@ -357,7 +408,10 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         prev_element: &Self::Handle,
         child: NodeOrText<Self::Handle>,
     ) {
-        if self.mutr().node_has_parent(*element) {
+        if self
+            .document_mutator
+            .with_mutator(|mutr| mutr.node_has_parent(*element))
+        {
             self.append_before_sibling(element, child);
         } else {
             self.append(prev_element, child);
@@ -379,17 +433,18 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
             debug_assert!(false, "second doctype ignored");
             return;
         }
-        let doctype = self
-            .mutr()
-            .create_doctype_node(&name, &public_id, &system_id);
         let document = self.get_document();
-        self.mutr().append_children(document, &[doctype]);
+        self.document_mutator.with_mutator(|mutr| {
+            let doctype = mutr.create_doctype_node(&name, &public_id, &system_id);
+            mutr.append_children(document, &[doctype]);
+        });
     }
 
     fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {
         // Parse a template element's children into its (detached, inert)
         // "template contents" fragment node rather than into the element itself
-        self.mutr().template_contents(*target)
+        self.document_mutator
+            .with_mutator(|mutr| mutr.template_contents(*target))
     }
 
     fn same_node(&self, x: &Self::Handle, y: &Self::Handle) -> bool {
@@ -401,27 +456,31 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         // A caller-supplied mode stays. Otherwise the parser's decision
         // becomes the stylist's mode
         // (<https://html.spec.whatwg.org/multipage/parsing.html#the-initial-insertion-mode>).
-        self.mutr().doc.set_quirks_mode(Self::style_quirks(mode));
+        self.document_mutator
+            .with_mutator(|mutr| mutr.doc.set_quirks_mode(style_quirks(mode)));
     }
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<html5ever::Attribute>) {
         let attrs = attrs.into_iter().map(html5ever_to_blitz_attr).collect();
-        self.mutr().add_attrs_if_missing(*target, attrs);
+        self.document_mutator
+            .with_mutator(|mutr| mutr.add_attrs_if_missing(*target, attrs));
     }
 
     fn remove_from_parent(&self, target: &Self::Handle) {
-        self.mutr().remove_node(*target);
+        self.document_mutator
+            .with_mutator(|mutr| mutr.remove_node(*target));
     }
 
     fn reparent_children(&self, old_parent_id: &Self::Handle, new_parent_id: &Self::Handle) {
-        self.mutr()
-            .reparent_children(*old_parent_id, *new_parent_id);
+        self.document_mutator
+            .with_mutator(|mutr| mutr.reparent_children(*old_parent_id, *new_parent_id));
     }
 }
 
-impl<'m, 'doc> XmlTreeSink for DocumentHtmlParser<'m, 'doc> {
+impl<H: DocMutator> XmlTreeSink for DocumentHtmlParser<H> {
     fn create_cdata_section(&self, contents: StrTendril) -> Self::Handle {
-        self.mutr().create_cdata_section_node(&contents)
+        self.document_mutator
+            .with_mutator(|mutr| mutr.create_cdata_section_node(&contents))
     }
 }
 
