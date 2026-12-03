@@ -85,6 +85,7 @@ impl BaseDocument {
         // made *during* the rest of the pass (hover re-resolution, a message
         // handled mid-resolve) sets the flag again for the next pass, so an
         // animation or a resource arrival is never dropped.
+        let had_changes = self.has_changes;
         self.has_changes = false;
 
         // we need to resolve stylist first since it will need to drive our layout bits
@@ -110,6 +111,16 @@ impl BaseDocument {
         timer.record_time("construct");
 
         self.resolve_deferred_tasks();
+        // Box construction created the `::before`/`::after` text nodes, and
+        // the style traversal computed every rendered `font-family`. Start the
+        // deferred `@font-face` fetches that this text actually needs
+        // (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
+        // Only a pass that follows a real change can introduce a new family or
+        // text, so an animation-only frame does not walk the tree for this.
+        if had_changes {
+            self.load_used_font_faces();
+        }
+        timer.record_time("fonts");
         // Flush background/mask images from style to dedicated storage on the
         // nodes whose style changed (queued by the style traversal and by
         // pseudo-element box construction), fetching any not-yet-loaded images.
@@ -128,6 +139,13 @@ impl BaseDocument {
         self.flags.remove(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
         self.resolve_transforms(root_node_id, resolve_all);
         timer.record_time("transform");
+
+        // A `loading="lazy"` image whose box is now within the viewport margin
+        // starts its fetch. Runs after layout (and transforms) so the decision
+        // uses this frame's geometry
+        // (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+        self.load_deferred_images();
+        timer.record_time("lazy_images");
 
         // Build paint children / stacking contexts for damaged subtrees. Runs
         // after layout and transforms so that stacking-context roots created by

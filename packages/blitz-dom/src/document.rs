@@ -342,6 +342,20 @@ pub struct BaseDocument {
     /// (<https://drafts.csswg.org/css-font-loading/#dom-fontface-status>).
     pub(crate) font_face_states:
         HashMap<u64, HashMap<Vec<usize>, crate::font_face_events::FontFaceRuleStatus>>,
+    /// Every `@font-face` rule a document sheet declares, kept from the sheet
+    /// walk until its owner drops the sheet. A rule downloads only when a
+    /// rendered `(font-family, font-style, font-weight, font-width)` and
+    /// codepoint select it; a started or failed rule stays for matching so
+    /// later text still chooses among the whole family
+    /// (<https://drafts.csswg.org/css-fonts-4/#font-matching-algorithm>).
+    pub(crate) font_faces: Vec<crate::net::FontFaceRecord>,
+    /// Set while `handle_messages` drains a batch of resource arrivals, so N
+    /// font arrivals in one tick invalidate inline contexts once instead of N
+    /// times.
+    pub(crate) font_invalidation_deferred: bool,
+    /// A font arrived during the current batch and the batch must invalidate
+    /// inline contexts after it drains.
+    pub(crate) font_invalidation_pending: bool,
     /// The document's animation timeline in milliseconds, sampled at the start
     /// of every [`BaseDocument::resolve`] from the embedder's clock. A smooth
     /// scroll advances on it, so it follows the same clock as frames and timers
@@ -574,6 +588,11 @@ pub struct ImageRequestState {
     /// newer request broken
     /// (<https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data>).
     pub generation: u64,
+    /// The request is held back because the element's `loading="lazy"` source
+    /// is outside the viewport margin. The element keeps the request identity
+    /// (and stays incomplete) until a later resolve brings it near the
+    /// viewport (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+    pub deferred: bool,
 }
 
 /// Where an image request stands.
@@ -674,6 +693,36 @@ impl BaseDocument {
             return;
         };
         observer.settled(ImageSettlement { node, outcome });
+    }
+
+    /// Whether a `loading="lazy"` image at `node` is close enough to the
+    /// viewport to start its fetch. The user agent picks the distance; one
+    /// viewport of margin keeps the next screenful ready without fetching a
+    /// whole long document up front
+    /// (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+    pub(crate) fn lazy_image_in_viewport(&self, node_id: NodeId) -> bool {
+        let Some(node) = self.nodes.get(node_id) else {
+            return false;
+        };
+        if matches!(node.taffy_display(), taffy::Display::None) {
+            return false;
+        }
+        let position = node.absolute_position(0.0, 0.0);
+        let size = node.final_layout().size;
+        let viewport = self.viewport();
+        let scale = viewport.scale_f64();
+        let viewport_width = viewport.window_size.0 as f64 / scale;
+        let viewport_height = viewport.window_size.1 as f64 / scale;
+        let scroll = self.viewport_scroll();
+        let margin = viewport_height;
+        let x0 = position.x as f64;
+        let y0 = position.y as f64;
+        let x1 = x0 + size.width as f64;
+        let y1 = y0 + size.height as f64;
+        x1 >= scroll.x - margin
+            && x0 <= scroll.x + viewport_width + margin
+            && y1 >= scroll.y - margin
+            && y0 <= scroll.y + viewport_height + margin
     }
 }
 
@@ -857,6 +906,9 @@ impl BaseDocument {
             pending_animation_events: Vec::new(),
             pending_font_face_events: Vec::new(),
             font_face_states: HashMap::new(),
+            font_faces: Vec::new(),
+            font_invalidation_deferred: false,
+            font_invalidation_pending: false,
             animation_time_ms: 0.0,
             pending_events: VecDeque::new(),
             wheel_gesture: WheelGesture::default(),
@@ -1814,8 +1866,10 @@ impl BaseDocument {
     }
 
     pub fn process_style_element(&mut self, target_id: NodeId) {
+        // `<style>` is a raw-text element: its text is CSS source as written,
+        // and character references in it are not decoded
+        // (<https://html.spec.whatwg.org/multipage/syntax.html#raw-text-elements>).
         let css = self.nodes[target_id].text_content();
-        let css = html_escape::decode_html_entities(&css);
         let sheet = self.make_stylesheet(&css, Origin::Author);
         self.add_stylesheet_for_node(sheet, target_id);
     }
@@ -1952,6 +2006,9 @@ impl BaseDocument {
         let Some(id) = self.node_cssom_sheet.remove(&node_id) else {
             return;
         };
+        // A detached sheet's deferred `@font-face` rules can no longer be used.
+        self.font_faces
+            .retain(|pending| pending.key.cssom_sheet != id);
         if let Some(record) = self.cssom_sheets.get_mut(&id) {
             record.live = false;
             record.shadow_roots.clear();
@@ -2080,6 +2137,9 @@ impl BaseDocument {
                 .shadow_nodes_to_stylesheet
                 .insert(node_id, (shadow_id, stylesheet.clone()));
             self.stylesheet_generation += 1;
+            // The owner is taking a new sheet: its old rules must not stay queued.
+            self.font_faces
+                .retain(|pending| pending.node_id != Some(node_id));
             self.load_sheet_font_faces(&stylesheet, Some(node_id), cssom_sheet);
             if let Some(element) = self.nodes[node_id].element_data_mut() {
                 element.special_data = SpecialElementData::Stylesheet(stylesheet.clone());
@@ -2149,8 +2209,12 @@ impl BaseDocument {
             self.stylist.remove_stylesheet(old, &self.guard.read())
         }
 
-        // Fetch @font-face fonts. The CSSOM registration names the sheet, so
-        // the rules report their outcomes at the address it just got.
+        // Queue @font-face rules for the families and codepoints the document
+        // later resolves. The CSSOM registration names the sheet, so the rules
+        // report their outcomes at the address it just got.
+        // The owner is taking a new sheet: its old rules must not stay queued.
+        self.font_faces
+            .retain(|pending| pending.node_id != Some(node_id));
         self.load_sheet_font_faces(&stylesheet, Some(node_id), cssom_sheet);
 
         // Store data on element. A processing instruction owns its sheet
@@ -2243,6 +2307,9 @@ impl BaseDocument {
         // without holding a borrow to the Document
         let rx = self.rx.take().unwrap();
 
+        // Several font arrivals in one batch re-lay out the same inline
+        // contexts, so collect them into one invalidation pass.
+        self.font_invalidation_deferred = true;
         while let Ok(msg) = rx.try_recv() {
             // A resource arrival (a stylesheet, an image, a failed request)
             // changes style or layout. Mark the document stale even when the
@@ -2250,6 +2317,10 @@ impl BaseDocument {
             // never runs against the state from before the arrival.
             self.has_changes = true;
             self.handle_message(msg);
+        }
+        self.font_invalidation_deferred = false;
+        if std::mem::take(&mut self.font_invalidation_pending) {
+            self.invalidate_inline_contexts();
         }
 
         // Put Reciever back
@@ -2294,7 +2365,9 @@ impl BaseDocument {
         self.parse_errors.push(msg);
     }
 
-    /// Starts the `@font-face` loads of every font-face rule in `sheet`
+    /// Records the `@font-face` rules of `sheet`. A rule starts its fetch
+    /// when a rendered `(font-family, font-style, font-weight, font-width)`
+    /// and codepoint select it, not when the sheet is added
     /// (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
     /// The sheet's location is the referrer for every font it names, and its
     /// response carried the policy the embedder applies
@@ -2307,7 +2380,12 @@ impl BaseDocument {
         node_id: Option<NodeId>,
         cssom_sheet: u64,
     ) {
-        let keys: Vec<crate::net::FontFaceLoadKey> = {
+        let faces: Vec<(
+            crate::net::FontFaceLoadKey,
+            Option<String>,
+            Option<Vec<cssparser::UnicodeRange>>,
+            crate::font_face_match::FaceDescriptors,
+        )> = {
             let guard = self.guard.read();
             let contents = sheet.contents(&guard);
             let sheet_url = Some(contents.url_data.0.as_ref().clone());
@@ -2316,26 +2394,73 @@ impl BaseDocument {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, rule)| match rule {
-                    CssRule::FontFace(rule) => Some(crate::net::FontFaceLoadKey {
-                        rule: rule.clone(),
-                        sheet_url: sheet_url.clone(),
-                        source_index: 0,
-                        cssom_sheet,
-                        cssom_path: vec![index],
-                    }),
+                    CssRule::FontFace(rule) => {
+                        let descriptors = &rule.read_with(&guard).descriptors;
+                        Some((
+                            crate::net::FontFaceLoadKey {
+                                rule: rule.clone(),
+                                sheet_url: sheet_url.clone(),
+                                source_index: 0,
+                                cssom_sheet,
+                                cssom_path: vec![index],
+                            },
+                            descriptors
+                                .font_family
+                                .as_ref()
+                                .map(|family| family.name.to_ascii_lowercase().to_string()),
+                            descriptors.unicode_range.clone(),
+                            crate::font_face_match::FaceDescriptors::from_descriptors(descriptors),
+                        ))
+                    }
                     _ => None,
                 })
                 .collect()
         };
-        for key in keys {
-            self.load_font_face_sources(key, node_id);
+        for (key, family, unicode_range, descriptors) in faces {
+            self.queue_font_face(key, node_id, family, unicode_range, descriptors);
         }
     }
 
-    /// Starts the `@font-face` load of one rule the CSSOM inserted, which no
-    /// sheet walk would find. The rule carries its own source list; the
-    /// document's referrer and policy apply when the owning sheet is not
-    /// reachable (`insertRule` on a linked sheet is the uncovered case).
+    /// Defers one rule's load. A rule with no `font-family` can never be used,
+    /// so it settles as an error immediately instead of becoming a face
+    /// (<https://drafts.csswg.org/css-fonts-4/#font-family-desc>).
+    fn queue_font_face(
+        &mut self,
+        key: crate::net::FontFaceLoadKey,
+        node_id: Option<NodeId>,
+        family: Option<String>,
+        unicode_range: Option<Vec<cssparser::UnicodeRange>>,
+        descriptors: crate::font_face_match::FaceDescriptors,
+    ) {
+        let Some(family) = family else {
+            self.record_font_face_settled(
+                key.rule,
+                crate::font_face_events::FontFaceLoadStatus::Error,
+                None,
+                key.cssom_sheet,
+                key.cssom_path,
+            );
+            return;
+        };
+        // A re-added or re-walked sheet replaces its old records.
+        self.font_faces.retain(|face| {
+            face.key.cssom_sheet != key.cssom_sheet || face.key.cssom_path != key.cssom_path
+        });
+        self.font_faces.push(crate::net::FontFaceRecord {
+            key,
+            node_id,
+            family,
+            unicode_range,
+            descriptors,
+            started: false,
+            failed: false,
+        });
+    }
+
+    /// Defers the `@font-face` load of one rule the CSSOM inserted, which no
+    /// sheet walk would find. It starts when the document uses the rule's
+    /// family, like a rule parsed from a sheet
+    /// (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
     /// `cssom_sheet` and `cssom_path` are the address the rule was inserted
     /// at, so its outcome reports where script can find it.
     pub(crate) fn load_font_face_rule(
@@ -2346,7 +2471,19 @@ impl BaseDocument {
         cssom_sheet: u64,
         cssom_path: &[usize],
     ) {
-        self.load_font_face_sources(
+        let (family, unicode_range, descriptors) = {
+            let guard = self.guard.read();
+            let descriptors = &rule.read_with(&guard).descriptors;
+            (
+                descriptors
+                    .font_family
+                    .as_ref()
+                    .map(|family| family.name.to_ascii_lowercase().to_string()),
+                descriptors.unicode_range.clone(),
+                crate::font_face_match::FaceDescriptors::from_descriptors(descriptors),
+            )
+        };
+        self.queue_font_face(
             crate::net::FontFaceLoadKey {
                 rule: rule.clone(),
                 sheet_url,
@@ -2355,7 +2492,150 @@ impl BaseDocument {
                 cssom_path: cssom_path.to_vec(),
             },
             node_id,
+            family,
+            unicode_range,
+            descriptors,
         );
+    }
+
+    /// Starts the deferred `@font-face` loads that rendered text needs.
+    ///
+    /// Text contributes the codepoints it renders together with its computed
+    /// `font-style`, `font-weight` and `font-width`, grouped by every named
+    /// family in its `font-family` list. A rule starts when font matching
+    /// selects it for one of those combinations and its `unicode-range` covers
+    /// one of that combination's codepoints
+    /// (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
+    /// Runs after box construction so `::before`/`::after` text nodes exist.
+    pub(crate) fn load_used_font_faces(&mut self) {
+        if !self
+            .font_faces
+            .iter()
+            .any(|face| !face.started && !face.failed)
+        {
+            return;
+        }
+
+        use crate::font_face_match::UsedFace;
+        use style::values::computed::font::SingleFontFamily;
+
+        /// The codepoints one computed font combination renders.
+        struct UsedFont {
+            family: String,
+            face: UsedFace,
+            codepoints: HashSet<char>,
+        }
+
+        let mut used: Vec<UsedFont> = Vec::new();
+        for (_, node) in self.nodes.iter() {
+            // A text node is styled by its parent; an input carries its own
+            // text, which no child text node mirrors.
+            let (style_node_id, content) = match &node.data {
+                NodeData::Text(text) => {
+                    let Some(parent) = node.parent else {
+                        continue;
+                    };
+                    (parent, text.content.as_str())
+                }
+                NodeData::Element(element) => {
+                    if element.text_input_data().is_none() {
+                        continue;
+                    }
+                    (node.id, element.form_state.value())
+                }
+                _ => continue,
+            };
+            let characters: HashSet<char> = content.chars().collect();
+            if characters.is_empty() {
+                continue;
+            }
+            // Text inside a `display: none` subtree is not rendered, so it
+            // cannot need the face either
+            // (<https://drafts.csswg.org/css-display-4/#valdef-display-none>).
+            let mut ancestor = Some(style_node_id);
+            let mut displayed = true;
+            while let Some(id) = ancestor {
+                let Some(current) = self.nodes.get(id) else {
+                    break;
+                };
+                if matches!(current.taffy_display(), taffy::Display::None) {
+                    displayed = false;
+                    break;
+                }
+                ancestor = current.parent;
+            }
+            if !displayed {
+                continue;
+            }
+            let Some(styles) = self
+                .nodes
+                .get(style_node_id)
+                .and_then(|node| node.primary_styles())
+            else {
+                continue;
+            };
+            let font = styles.get_font();
+            let face = UsedFace {
+                style: font.font_style,
+                weight: font.font_weight,
+                width: font.font_width,
+            };
+            for family in font.font_family.families.iter() {
+                let SingleFontFamily::FamilyName(name) = family else {
+                    continue;
+                };
+                let family = name.name.to_ascii_lowercase().to_string();
+                match used
+                    .iter_mut()
+                    .find(|run| run.family == family && run.face == face)
+                {
+                    Some(run) => run.codepoints.extend(characters.iter().copied()),
+                    None => used.push(UsedFont {
+                        family,
+                        face,
+                        codepoints: characters.clone(),
+                    }),
+                }
+            }
+        }
+
+        // Font matching needs the whole family, including faces whose fetch
+        // already started, so collect the family once per record.
+        let mut ready: Vec<usize> = Vec::new();
+        for (index, face) in self.font_faces.iter().enumerate() {
+            if face.started || face.failed {
+                continue;
+            }
+            let family: Vec<usize> = self
+                .font_faces
+                .iter()
+                .enumerate()
+                .filter(|(_, candidate)| !candidate.failed && candidate.family == face.family)
+                .map(|(index, _)| index)
+                .collect();
+            let descriptors: Vec<_> = family
+                .iter()
+                .map(|&index| self.font_faces[index].descriptors.clone())
+                .collect();
+            let selected = used
+                .iter()
+                .filter(|run| run.family == face.family)
+                .any(|run| {
+                    crate::font_face_match::matching_faces(&descriptors, run.face)
+                        .iter()
+                        .any(|&position| family[position] == index)
+                        && face.covers_any(&run.codepoints)
+                });
+            if selected {
+                ready.push(index);
+            }
+        }
+
+        for index in ready {
+            self.font_faces[index].started = true;
+            let face = self.font_faces[index].clone();
+            self.load_font_face_sources(face.key, face.node_id);
+        }
     }
 
     /// Walks `key.rule`'s `src` list from `key.source_index`
@@ -2634,8 +2914,14 @@ impl BaseDocument {
                     );
                 }
 
-                // TODO: see if we can only invalidate if resolved fonts may have changed
-                self.invalidate_inline_contexts();
+                // A font arrival changes the fonts inline layouts can use. A
+                // batch of arrivals in one `handle_messages` pass shares one
+                // invalidation (see `handle_messages`).
+                if self.font_invalidation_deferred {
+                    self.font_invalidation_pending = true;
+                } else {
+                    self.invalidate_inline_contexts();
+                }
             }
             Resource::None => {
                 // Do nothing
@@ -5590,6 +5876,420 @@ mod font_face_source_loop_tests {
             document.font_face_status(7, &[0]),
             FontFaceRuleStatus::Loaded
         );
+    }
+}
+
+#[cfg(test)]
+mod lazy_loading_tests {
+    use super::*;
+    use crate::{Attribute, qual_name};
+    use blitz_traits::net::{NetHandler, NetProvider, Request};
+    use blitz_traits::shell::ColorScheme;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts the requests it is asked to make, and makes none.
+    #[derive(Default)]
+    struct CountingNet(AtomicUsize);
+
+    impl NetProvider for CountingNet {
+        fn fetch(&self, _doc_id: usize, _request: Request, _handler: Box<dyn NetHandler>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A document whose body has `body_style` and `text`, plus whatever
+    /// `extra` appends. `css` is an author sheet owned by the body.
+    fn build_document(
+        css: &str,
+        body_style: &str,
+        text: &str,
+        extra: impl FnOnce(&mut BaseDocument, NodeId),
+    ) -> (BaseDocument, Arc<CountingNet>) {
+        let net = Arc::new(CountingNet::default());
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            base_url: Some(String::from("https://example.test/")),
+            net_provider: Some(net.clone() as Arc<dyn NetProvider>),
+            ..Default::default()
+        });
+        let root = doc.root_node().id;
+        let html = doc.mutate().create_element(
+            qual_name!("html"),
+            vec![Attribute {
+                name: qual_name!("style"),
+                value: String::from("display: block"),
+            }],
+        );
+        let body = doc.mutate().create_element(
+            qual_name!("body"),
+            vec![Attribute {
+                name: qual_name!("style"),
+                value: format!("display: block; {body_style}"),
+            }],
+        );
+        if !text.is_empty() {
+            let text_node = doc.mutate().create_text_node(text);
+            doc.mutate().append_children(body, &[text_node]);
+        }
+        extra(&mut doc, body);
+        doc.mutate().append_children(html, &[body]);
+        doc.mutate().append_children(root, &[html]);
+        let sheet = doc.make_stylesheet(css, Origin::Author);
+        doc.add_stylesheet_for_node(sheet, body);
+        (doc, net)
+    }
+
+    #[test]
+    fn only_the_family_the_document_uses_is_fetched() {
+        // The `Unused` face must stay unloaded: a `@font-face` with no user
+        // is never downloaded
+        // (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
+        let (mut doc, net) = build_document(
+            "@font-face { font-family: Used; src: url(used.ttf) }
+             @font-face { font-family: Unused; src: url(unused.ttf) }",
+            "font-family: Used",
+            "body text",
+            |_, _| {},
+        );
+        doc.resolve(0.0);
+
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        assert_eq!(doc.font_faces.len(), 2);
+        assert!(doc.font_faces[0].started);
+        assert_eq!(doc.font_faces[1].family, "unused");
+        assert!(!doc.font_faces[1].started);
+    }
+
+    #[test]
+    fn a_face_is_fetched_only_when_its_unicode_range_covers_rendered_text() {
+        let css = "@font-face {
+            font-family: Icons;
+            src: url(icons.ttf);
+            unicode-range: U+E000-E0FF;
+        }";
+
+        // ASCII text is outside the range, so the face is not needed.
+        let (mut doc, net) = build_document(css, "font-family: Icons", "plain ascii", |_, _| {});
+        doc.resolve(0.0);
+        assert_eq!(net.0.load(Ordering::SeqCst), 0);
+        assert_eq!(doc.font_faces.len(), 1);
+        assert!(!doc.font_faces[0].started);
+
+        // A private-use codepoint the range covers starts the fetch.
+        let (mut doc, net) = build_document(css, "font-family: Icons", "\u{e000}", |_, _| {});
+        doc.resolve(0.0);
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        assert!(doc.font_faces[0].started);
+    }
+
+    #[test]
+    fn a_family_is_not_triggered_by_text_of_another_family() {
+        // The codepoints that decide `unicode-range` are the ones rendered
+        // with that family, not every codepoint in the document
+        // (<https://drafts.csswg.org/css-fonts-4/#unicode-range-desc>).
+        let (mut doc, net) = build_document(
+            "@font-face {
+                font-family: Icons;
+                src: url(icons.ttf);
+                unicode-range: U+E000-E0FF;
+            }",
+            "font-family: sans-serif",
+            "\u{e000}",
+            |doc, body| {
+                let icon = doc.mutate().create_element(
+                    qual_name!("div"),
+                    vec![Attribute {
+                        name: qual_name!("style"),
+                        value: String::from("font-family: Icons"),
+                    }],
+                );
+                doc.mutate().append_children(body, &[icon]);
+            },
+        );
+        doc.resolve(0.0);
+
+        assert_eq!(net.0.load(Ordering::SeqCst), 0);
+        assert!(!doc.font_faces[0].started);
+    }
+
+    #[test]
+    fn only_the_weight_rendered_text_uses_is_fetched() {
+        // A family declared at several weights loads only the face matching
+        // the computed weight
+        // (<https://drafts.csswg.org/css-fonts-4/#font-weight-matching>).
+        let (mut doc, net) = build_document(
+            "@font-face { font-family: Icons; font-weight: 100; src: url(thin.ttf) }
+             @font-face { font-family: Icons; font-weight: 200; src: url(light.ttf) }
+             @font-face { font-family: Icons; font-weight: 300; src: url(regular.ttf) }",
+            "font-family: Icons; font-weight: 300",
+            "body text",
+            |_, _| {},
+        );
+        doc.resolve(0.0);
+
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
+        assert_eq!(started, vec![false, false, true]);
+    }
+
+    #[test]
+    fn a_missing_weight_starts_the_nearest_face() {
+        // No face is declared at 600, so the weight search goes up first
+        // (<https://drafts.csswg.org/css-fonts-4/#font-weight-matching>).
+        let (mut doc, net) = build_document(
+            "@font-face { font-family: Text; font-weight: 400; src: url(normal.ttf) }
+             @font-face { font-family: Text; font-weight: 700; src: url(bold.ttf) }",
+            "font-family: Text; font-weight: 600",
+            "body text",
+            |_, _| {},
+        );
+        doc.resolve(0.0);
+
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
+        assert_eq!(started, vec![false, true]);
+    }
+
+    #[test]
+    fn only_the_style_rendered_text_uses_is_fetched() {
+        let css = "@font-face { font-family: Text; font-style: normal; src: url(roman.ttf) }
+                   @font-face { font-family: Text; font-style: italic; src: url(italic.ttf) }";
+        let (mut doc, net) = build_document(css, "font-family: Text", "body text", |_, _| {});
+        doc.resolve(0.0);
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
+        assert_eq!(started, vec![true, false]);
+
+        let (mut doc, net) = build_document(
+            css,
+            "font-family: Text; font-style: italic",
+            "body text",
+            |_, _| {},
+        );
+        doc.resolve(0.0);
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
+        assert_eq!(started, vec![false, true]);
+    }
+
+    #[test]
+    fn a_family_used_only_by_a_generated_box_is_fetched() {
+        let (mut doc, net) = build_document(
+            "@font-face { font-family: IconFace; src: url(icon.ttf) }
+             .icon::before { content: \"\\e000\"; font-family: IconFace }",
+            "",
+            "",
+            |doc, body| {
+                let icon = doc.mutate().create_element(
+                    qual_name!("div"),
+                    vec![Attribute {
+                        name: qual_name!("class"),
+                        value: String::from("icon"),
+                    }],
+                );
+                doc.mutate().append_children(body, &[icon]);
+            },
+        );
+        doc.resolve(0.0);
+
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        assert!(doc.font_faces[0].started);
+    }
+
+    #[test]
+    fn a_face_for_text_in_a_hidden_subtree_is_not_fetched() {
+        let (mut doc, net) = build_document(
+            "@font-face { font-family: HiddenFace; src: url(hidden.ttf) }",
+            "",
+            "",
+            |doc, body| {
+                let hidden = doc.mutate().create_element(
+                    qual_name!("div"),
+                    vec![Attribute {
+                        name: qual_name!("style"),
+                        value: String::from("display: none; font-family: HiddenFace"),
+                    }],
+                );
+                let text = doc.mutate().create_text_node("hidden text");
+                doc.mutate().append_children(hidden, &[text]);
+                doc.mutate().append_children(body, &[hidden]);
+            },
+        );
+        doc.resolve(0.0);
+
+        assert_eq!(net.0.load(Ordering::SeqCst), 0);
+        assert_eq!(doc.font_faces.len(), 1);
+        assert!(!doc.font_faces[0].started);
+    }
+
+    #[test]
+    fn a_face_used_by_an_input_value_is_fetched() {
+        let (mut doc, net) = build_document(
+            "@font-face { font-family: InputFace; src: url(input.ttf) }
+             input { font-family: InputFace }",
+            "",
+            "",
+            |doc, body| {
+                let input = doc.mutate().create_element(
+                    qual_name!("input"),
+                    vec![Attribute {
+                        name: qual_name!("value"),
+                        value: String::from("hello"),
+                    }],
+                );
+                doc.mutate().append_children(body, &[input]);
+            },
+        );
+        doc.resolve(0.0);
+
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+    }
+
+    fn image_attributes(id: &str, src: &str, lazy: bool) -> Vec<Attribute> {
+        let mut attributes = vec![
+            Attribute {
+                name: qual_name!("id"),
+                value: id.to_string(),
+            },
+            Attribute {
+                name: qual_name!("src"),
+                value: src.to_string(),
+            },
+        ];
+        if lazy {
+            attributes.push(Attribute {
+                name: qual_name!("loading"),
+                value: String::from("lazy"),
+            });
+        }
+        attributes
+    }
+
+    fn spacer(height: &str) -> Attribute {
+        Attribute {
+            name: qual_name!("style"),
+            value: format!("display: block; height: {height}"),
+        }
+    }
+
+    #[test]
+    fn a_lazy_image_waits_until_it_reaches_the_viewport() {
+        // One viewport of margin: the far image is 2000px down in a 300px
+        // viewport, so the first resolve leaves it deferred and the scroll
+        // brings it close enough
+        // (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+        let (mut doc, net) = build_document("", "margin: 0", "", |doc, body| {
+            let top = doc
+                .mutate()
+                .create_element(qual_name!("img"), image_attributes("top", "top.png", false));
+            let gap = doc
+                .mutate()
+                .create_element(qual_name!("div"), vec![spacer("2000px")]);
+            let far = doc
+                .mutate()
+                .create_element(qual_name!("img"), image_attributes("far", "far.png", true));
+            doc.mutate().append_children(body, &[top, gap, far]);
+        });
+
+        doc.resolve(0.0);
+        let far = doc.get_element_by_id("far").unwrap();
+        assert_eq!(
+            net.0.load(Ordering::SeqCst),
+            1,
+            "only the eager image is fetched"
+        );
+        assert!(doc.image_requests[&far].deferred);
+
+        doc.set_viewport_scroll(crate::Point { x: 0.0, y: 1800.0 });
+        doc.resolve(0.016);
+        assert_eq!(
+            net.0.load(Ordering::SeqCst),
+            2,
+            "the scrolled-to image is fetched"
+        );
+        assert!(!doc.image_requests[&far].deferred);
+    }
+
+    #[test]
+    fn a_deferred_image_does_not_report_a_start_until_triggered() {
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct StartedLog(Mutex<Vec<NodeId>>);
+
+        impl crate::ImageSettleObserver for StartedLog {
+            fn settled(&self, settlement: crate::ImageSettlement) {
+                if matches!(settlement.outcome, crate::ImageOutcome::Started) {
+                    self.0.lock().unwrap().push(settlement.node);
+                }
+            }
+        }
+
+        let log = Arc::new(StartedLog::default());
+        let net = Arc::new(CountingNet::default());
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            base_url: Some(String::from("https://example.test/")),
+            net_provider: Some(net.clone() as Arc<dyn NetProvider>),
+            image_settle: Some(log.clone() as Arc<dyn crate::ImageSettleObserver>),
+            ..Default::default()
+        });
+        let root = doc.root_node().id;
+        let html = doc.mutate().create_element(
+            qual_name!("html"),
+            vec![Attribute {
+                name: qual_name!("style"),
+                value: String::from("display: block"),
+            }],
+        );
+        let body = doc.mutate().create_element(
+            qual_name!("body"),
+            vec![Attribute {
+                name: qual_name!("style"),
+                value: String::from("display: block; margin: 0"),
+            }],
+        );
+        let far = doc
+            .mutate()
+            .create_element(qual_name!("img"), image_attributes("far", "far.png", true));
+        let gap = doc
+            .mutate()
+            .create_element(qual_name!("div"), vec![spacer("2000px")]);
+        doc.mutate().append_children(body, &[gap, far]);
+        doc.mutate().append_children(html, &[body]);
+        doc.mutate().append_children(root, &[html]);
+
+        doc.resolve(0.0);
+        assert_eq!(
+            log.0.lock().unwrap().len(),
+            0,
+            "a deferred image has not started its request"
+        );
+
+        doc.set_viewport_scroll(crate::Point { x: 0.0, y: 1800.0 });
+        doc.resolve(0.016);
+        assert_eq!(
+            log.0.lock().unwrap().as_slice(),
+            [far],
+            "the trigger reports the start once"
+        );
+    }
+
+    #[test]
+    fn a_lazy_image_in_the_initial_viewport_loads_after_layout() {
+        let (mut doc, net) = build_document("", "margin: 0", "", |doc, body| {
+            let img = doc.mutate().create_element(
+                qual_name!("img"),
+                image_attributes("near", "near.png", true),
+            );
+            doc.mutate().append_children(body, &[img]);
+        });
+
+        doc.resolve(0.0);
+        assert_eq!(net.0.load(Ordering::SeqCst), 1);
+        let near = doc.get_element_by_id("near").unwrap();
+        assert!(!doc.image_requests[&near].deferred);
     }
 }
 

@@ -2,6 +2,7 @@ use blitz_traits::node_id::NodeId;
 use selectors::context::QuirksMode;
 use std::sync::atomic::Ordering as Ao;
 use std::{
+    collections::HashSet,
     io::Cursor,
     sync::{Arc, atomic::AtomicUsize, mpsc::Sender},
 };
@@ -27,6 +28,14 @@ use blitz_traits::shell::ShellProvider;
 use url::Url;
 
 use crate::{document::DocumentEvent, util::ImageType};
+
+/// Upper bound on one decoded image.
+/// Chromium scales an image to its painted size before decoding; Blitz decodes
+/// at the intrinsic size and keeps every pixel, so an untrusted response can
+/// otherwise reserve hundreds of megabytes. 128 MiB still admits a
+/// 24-megapixel photo (96 MiB of RGBA) and refuses only the extremes
+/// (<https://html.spec.whatwg.org/multipage/images.html#img-decoding-process>).
+const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(crate) fn stamped_request(url: Url, signal: Option<&AbortSignal>) -> Request {
     let mut req = Request::get(url);
@@ -57,6 +66,54 @@ pub struct FontFaceOverrides {
     /// `font-stretch` (`font-width`) descriptor as a single width. Like
     /// `weight`, we record the lower bound of Stylo's range.
     pub width: Option<parley::fontique::FontWidth>,
+}
+
+/// One `@font-face` rule the document owns.
+///
+/// The rule stays here after its source list starts: font matching needs every
+/// face of a family to know which one a computed `(font-style, font-weight,
+/// font-width)` selects, so a started or failed rule remains a candidate for
+/// later text
+/// (<https://drafts.csswg.org/css-fonts-4/#font-matching-algorithm>).
+#[derive(Clone)]
+pub(crate) struct FontFaceRecord {
+    /// The rule, its source index, and the CSSOM address it reports at.
+    pub(crate) key: FontFaceLoadKey,
+    /// The owner node whose response carries its CORS/referrer state.
+    pub(crate) node_id: Option<NodeId>,
+    /// The `font-family` descriptor, lowercased for case-insensitive matching
+    /// against computed `font-family` values
+    /// (<https://drafts.csswg.org/css-fonts-4/#font-family-desc>).
+    pub(crate) family: String,
+    /// The `unicode-range` descriptor. `None` means the initial range, which
+    /// covers every codepoint.
+    pub(crate) unicode_range: Option<Vec<cssparser::UnicodeRange>>,
+    /// The descriptors font matching compares.
+    pub(crate) descriptors: crate::font_face_match::FaceDescriptors,
+    /// Whether the rule's source list started loading. A deferred face starts
+    /// once, when a rendered run first selects it
+    /// (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
+    pub(crate) started: bool,
+    /// The source list settled as an error. The rule is then not a face of the
+    /// family for matching
+    /// (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
+    pub(crate) failed: bool,
+}
+
+impl FontFaceRecord {
+    /// Whether `codepoints` contains a character the rule's `unicode-range`
+    /// covers (<https://drafts.csswg.org/css-fonts-4/#unicode-range-desc>).
+    pub(crate) fn covers_any(&self, codepoints: &HashSet<char>) -> bool {
+        let Some(ranges) = &self.unicode_range else {
+            return true;
+        };
+        codepoints.iter().any(|codepoint| {
+            let codepoint = *codepoint as u32;
+            ranges
+                .iter()
+                .any(|range| codepoint >= range.start && codepoint <= range.end)
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -179,9 +236,6 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
     }
 
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
-        // let escaped_css = html_escape::decode_html_entities(css);
-
         let sheet = Stylesheet::from_bytes(
             &bytes,
             self.data.source_url.clone().into(),
@@ -307,8 +361,6 @@ struct NestedStylesheetHandler {
 
 impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
-        // let escaped_css = html_escape::decode_html_entities(css);
         let loader = StylesheetLoader {
             // The sheet being parsed is the one this URL names: any `@import`
             // inside it uses this URL as its referrer, not the importing
@@ -723,11 +775,17 @@ impl NetHandler for ResourceHandler<ImageHandler> {
 
 impl ImageHandler {
     fn parse(&self, bytes: Bytes) -> Result<Resource, String> {
-        let image_err = match image::ImageReader::new(Cursor::new(&bytes))
+        // One decoded image is capped at the canvas bitmap budget, so a
+        // response whose declared dimensions would need a larger pixel buffer
+        // is refused before the decoder allocates it
+        // (<https://html.spec.whatwg.org/multipage/images.html#img-decoding-process>).
+        let mut reader = image::ImageReader::new(Cursor::new(&bytes))
             .with_guessed_format()
-            .expect("IO errors impossible with Cursor")
-            .decode()
-        {
+            .expect("IO errors impossible with Cursor");
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES);
+        reader.limits(limits);
+        let image_err = match reader.decode() {
             Ok(image) => {
                 let width = image.width();
                 let height = image.height();
@@ -1013,6 +1071,36 @@ mod tests {
         assert_eq!(
             stylo_to_fontique_style(&oblique(10.0, 20.0)),
             Fq::Oblique(Some(10.0)),
+        );
+    }
+
+    /// A GIF that declares an 8192×8192 logical screen but carries one pixel in
+    /// its first frame: a full decode would need a 256 MiB RGBA buffer. The
+    /// decode budget refuses it before that buffer exists
+    /// (<https://html.spec.whatwg.org/multipage/images.html#img-decoding-process>).
+    #[test]
+    fn an_image_over_the_decode_budget_is_refused() {
+        let mut gif = Vec::new();
+        gif.extend_from_slice(b"GIF89a");
+        // Logical screen 8192×8192 (256 MiB of RGBA), global colour table of
+        // two entries.
+        gif.extend_from_slice(&[0x00, 0x20, 0x00, 0x20, 0x80, 0x00, 0x00]);
+        gif.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        // One 1×1 image frame, then the trailer.
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        gif.extend_from_slice(&[0x02, 0x02, 0x44, 0x01, 0x00, 0x3B]);
+
+        let handler = ImageHandler::new(
+            ImageType::Image,
+            crate::document::ImageKey {
+                url: Url::parse("https://example.test/a.gif").unwrap(),
+                crossorigin: None,
+            },
+        );
+        let result = handler.parse(Bytes::from(gif));
+        assert!(
+            result.is_err(),
+            "a 256 MiB frame must be refused, not decoded"
         );
     }
 }

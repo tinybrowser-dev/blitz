@@ -1645,6 +1645,47 @@ pub(crate) enum ImageMutation {
     SourceSet,
     CrossOrigin,
     ReferrerPolicy,
+    /// A deferred `loading="lazy"` request became close enough to the
+    /// viewport: start it even though a fresh `src` write would defer again
+    /// (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+    LazyTrigger,
+}
+
+impl BaseDocument {
+    /// Starts the deferred `loading="lazy"` image requests whose elements are
+    /// now within the viewport margin, and drops records whose node is gone
+    /// (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+    pub(crate) fn load_deferred_images(&mut self) {
+        let deferred: Vec<NodeId> = self
+            .image_requests
+            .iter()
+            .filter(|(_, request)| request.deferred)
+            .map(|(node, _)| *node)
+            .collect();
+        if deferred.is_empty() {
+            return;
+        }
+
+        let mut mutator = DocumentMutator::new(self);
+        for node_id in deferred {
+            let Some(node) = mutator.doc.nodes.get(node_id) else {
+                mutator.doc.image_requests.remove(&node_id);
+                continue;
+            };
+            // A detached element keeps its place so a later re-insert can
+            // start the request, but it must not fetch while out of the tree
+            // (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+            if !node.flags.is_in_document() {
+                continue;
+            }
+            let lazy = node
+                .attr(local_name!("loading"))
+                .is_some_and(|value| value.eq_ignore_ascii_case("lazy"));
+            if !lazy || mutator.doc.lazy_image_in_viewport(node_id) {
+                mutator.load_image(node_id, ImageMutation::LazyTrigger);
+            }
+        }
+    }
 }
 
 impl<'doc> DocumentMutator<'doc> {
@@ -2322,8 +2363,10 @@ impl<'doc> DocumentMutator<'doc> {
             final_url: None,
             origin_clean: false,
             generation: self.doc.image_request_generation,
+            deferred: false,
         };
         if mutation != ImageMutation::Src
+            && mutation != ImageMutation::LazyTrigger
             && self
                 .doc
                 .image_requests
@@ -2356,8 +2399,6 @@ impl<'doc> DocumentMutator<'doc> {
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
 
-        self.doc
-            .notify_image_settled(target_id, ImageOutcome::Started);
         // An empty attribute, a URL that cannot be resolved, and a source set
         // (`srcset`, or a `<picture>` `<source>`) this engine cannot select
         // from all leave the request broken. The failure is delivered on a
@@ -2417,8 +2458,32 @@ impl<'doc> DocumentMutator<'doc> {
                 if !waiting_list.contains(&waiter) {
                     waiting_list.push(waiter);
                 }
+                // The node waits on a request that is already fetching, so it
+                // settles with it and takes part in the load event like the
+                // element that started the request.
+                self.doc
+                    .notify_image_settled(target_id, ImageOutcome::Started);
                 return;
             }
+        }
+
+        // A lazy image waits for layout to say where it is. Once it is near
+        // the viewport the trigger re-enters this function and starts the
+        // fetch; an element another request already covers joined that request
+        // above and is not deferred
+        // (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+        if mutation != ImageMutation::LazyTrigger
+            && self.doc.nodes.get(target_id).is_some_and(|node| {
+                node.flags.is_in_document()
+                    && node
+                        .attr(local_name!("loading"))
+                        .is_some_and(|value| value.eq_ignore_ascii_case("lazy"))
+            })
+        {
+            if let Some(request) = self.doc.image_requests.get_mut(&target_id) {
+                request.deferred = true;
+            }
+            return;
         }
 
         // `previous` named the request this node was waiting on; a request that
@@ -2434,6 +2499,13 @@ impl<'doc> DocumentMutator<'doc> {
         if !waiters.contains(&waiter) {
             waiters.push(waiter);
         }
+
+        // The request starts its fetch now. A deferred image reports this only
+        // when it is triggered, so an offscreen lazy image does not hold the
+        // document's load event open
+        // (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
+        self.doc
+            .notify_image_settled(target_id, ImageOutcome::Started);
 
         let mut request = self
             .doc

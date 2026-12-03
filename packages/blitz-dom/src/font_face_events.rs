@@ -88,6 +88,18 @@ impl crate::document::BaseDocument {
             FontFaceLoadStatus::Loaded => FontFaceRuleStatus::Loaded,
             FontFaceLoadStatus::Error => FontFaceRuleStatus::Error,
         };
+        // A rule whose source list settled as an error is no longer a face of
+        // its family, so later matching must not select it
+        // (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
+        if status == FontFaceLoadStatus::Error {
+            if let Some(face) = self
+                .font_faces
+                .iter_mut()
+                .find(|face| face.key.cssom_sheet == sheet && face.key.cssom_path == path)
+            {
+                face.failed = true;
+            }
+        }
         self.font_face_states
             .entry(sheet)
             .or_default()

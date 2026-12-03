@@ -18,14 +18,19 @@
 //! The mask image layers themselves are positioned/sized/repeated using the same
 //! code as `background-image` layers (see `background.rs`), as the `mask-*` and
 //! `background-*` properties share computed value types.
+use crate::color::ToColorColor as _;
+use crate::filters::convert_filters;
 use crate::render::background::get_cyclic;
 
 use super::background::ImageLayerStyles;
 use super::{ALMOST_OPAQUE, ElementCx};
 use anyrender::{AntiAliasing, MaskMode, PaintScene};
+use blitz_dom::CopyStyleGetters as _;
+use blitz_dom::node::ImageData;
 use peniko::{BlendMode, Color, Compose, Fill, Mix};
 use style::properties::generated::longhands::mask_composite::single_value::computed_value::T as StyloMaskComposite;
 use style::properties::generated::longhands::mask_mode::single_value::computed_value::T as StyloMaskMode;
+use style::values::computed::OutlineStyle;
 use style::values::generics::image::GenericImage;
 
 impl ElementCx<'_, '_> {
@@ -39,11 +44,143 @@ impl ElementCx<'_, '_> {
             .any(|image| !matches!(image, GenericImage::None))
     }
 
+    /// Whether this element can paint any pixels of its own or through a
+    /// descendant. Masking an element that paints nothing produces the same
+    /// nothing, so the isolation and mask layers can be skipped
+    /// (<https://drafts.fxtf.org/css-masking-1/#Masking>).
+    fn may_paint_content(&self) -> bool {
+        let current_color = self.style.clone_color();
+
+        let background = self.style.get_background();
+        let paints_background = background
+            .background_color
+            .resolve_to_absolute(&current_color)
+            .as_srgb_color()
+            .components[3]
+            > 0.0
+            || background
+                .background_image
+                .0
+                .iter()
+                .any(|image| !matches!(image, GenericImage::None));
+
+        let border = self.style.get_border();
+        let paints_border = [
+            (
+                border.border_top_style,
+                border.border_top_width.0.to_f32_px(),
+                &border.border_top_color,
+            ),
+            (
+                border.border_right_style,
+                border.border_right_width.0.to_f32_px(),
+                &border.border_right_color,
+            ),
+            (
+                border.border_bottom_style,
+                border.border_bottom_width.0.to_f32_px(),
+                &border.border_bottom_color,
+            ),
+            (
+                border.border_left_style,
+                border.border_left_width.0.to_f32_px(),
+                &border.border_left_color,
+            ),
+        ]
+        .into_iter()
+        .any(|(style, width, color)| {
+            width > 0.0
+                && !style.none_or_hidden()
+                && color
+                    .resolve_to_absolute(&current_color)
+                    .as_srgb_color()
+                    .components[3]
+                    > 0.0
+        });
+
+        let outline = self.style.get_outline();
+        let paints_outline = outline.outline_width.0.to_f32_px() > 0.0
+            && match outline.outline_style {
+                OutlineStyle::BorderStyle(style) => !style.none_or_hidden(),
+                OutlineStyle::Auto => true,
+            }
+            && outline
+                .outline_color
+                .resolve_to_absolute(&current_color)
+                .as_srgb_color()
+                .components[3]
+                > 0.0;
+
+        let paints_shadow = self.style.get_effects().box_shadow.0.iter().any(|shadow| {
+            shadow
+                .base
+                .color
+                .resolve_to_absolute(&current_color)
+                .as_srgb_color()
+                .components[3]
+                > 0.0
+        });
+
+        #[cfg(feature = "custom-widget")]
+        let paints_custom_widget = self.custom_widget_scene.is_some();
+        #[cfg(not(feature = "custom-widget"))]
+        let paints_custom_widget = false;
+
+        let paints_replaced = matches!(self.element.image_data(), Some(ImageData::Raster(_)))
+            || {
+                #[cfg(feature = "svg")]
+                {
+                    matches!(self.element.image_data(), Some(ImageData::Svg(_)))
+                }
+                #[cfg(not(feature = "svg"))]
+                {
+                    false
+                }
+            }
+            || self.element.checkbox_input_checked().is_some()
+            || self.text_input.is_some()
+            || paints_custom_widget
+            || self.node.subdoc().is_some();
+
+        let paints_text = self.element.inline_layout_data.is_some()
+            || self.list_item.is_some()
+            || !self.element.content_images.is_empty();
+
+        // A descendant (or a generated `::before`/`::after` box) can paint
+        // inside the masked area even when this element's own box is empty.
+        let paints_descendant = !self.node.children.is_empty()
+            || self.node.before().is_some()
+            || self.node.after().is_some();
+
+        // An overlay scrollbar is drawn by the element itself, so a scrolled
+        // container can paint even when its own box has no other content.
+        #[cfg(feature = "scrollbars")]
+        let paints_scrollbar = self.context.dom.scrollbar_opacity(self.node.id) > 0.0;
+        #[cfg(not(feature = "scrollbars"))]
+        let paints_scrollbar = false;
+
+        // A filter or a backdrop filter can turn otherwise invisible content
+        // into visible output.
+        let effects = self.style.get_effects();
+        let has_filter = convert_filters(&effects.filter.0, kurbo::Rect::ZERO).is_some()
+            || convert_filters(&effects.backdrop_filter.0, kurbo::Rect::ZERO).is_some();
+
+        paints_background
+            || paints_border
+            || paints_outline
+            || paints_shadow
+            || paints_replaced
+            || paints_text
+            || paints_descendant
+            || paints_scrollbar
+            || has_filter
+    }
+
     /// If the element has a CSS mask, push an isolation layer for the masked content
     /// to be drawn into. Returns whether a layer was pushed, which should later be
     /// passed to [`maybe_pop_css_mask_layer`](Self::maybe_pop_css_mask_layer).
     pub(super) fn maybe_push_css_mask_layer(&self, scene: &mut impl PaintScene) -> bool {
-        if !self.has_css_mask() {
+        if !self.has_css_mask() || !self.may_paint_content() {
             return false;
         }
 

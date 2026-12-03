@@ -1,11 +1,41 @@
 //! Serialization of nodes to HTML, and of inline `<svg>` subtrees to SVG source for usvg.
 
-use html_escape::{encode_quoted_attribute_to_string, encode_text_to_string};
 use markup5ever::{Namespace, QualName, local_name, ns};
 use style_traits::values::ToCss;
 use stylo_taffy::CopyStyleGetters;
 
 use super::{Node, NodeData};
+
+/// Escape text for HTML text content: `&`, `<`, and `>` become character
+/// references (<https://html.spec.whatwg.org/multipage/parsing.html#escapingString>).
+fn write_escaped_text(writer: &mut String, text: &str) {
+    write_escaped(writer, text, false);
+}
+
+/// Escape a double-quoted attribute value. In addition to the text escapes,
+/// `"` and `'` become character references so the value cannot end the
+/// attribute (<https://html.spec.whatwg.org/multipage/parsing.html#serialising-html-fragments>).
+fn write_escaped_attribute(writer: &mut String, text: &str) {
+    write_escaped(writer, text, true);
+}
+
+fn write_escaped(writer: &mut String, text: &str, attribute: bool) {
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        let escape = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' if attribute => "&quot;",
+            b'\'' if attribute => "&#x27;",
+            _ => continue,
+        };
+        writer.push_str(&text[start..index]);
+        writer.push_str(escape);
+        start = index + 1;
+    }
+    writer.push_str(&text[start..]);
+}
 
 #[derive(Clone, Copy)]
 enum OutputStyle {
@@ -95,7 +125,7 @@ fn write_xml_attr_name(
                     writer.push_str("xmlns:");
                     writer.push_str(&prefix);
                     writer.push_str("=\"");
-                    encode_quoted_attribute_to_string(&name.ns, writer);
+                    write_escaped_attribute(writer, name.ns.as_ref());
                     writer.push_str("\" ");
                     declared.push((prefix.clone(), name.ns.clone()));
                     prefix
@@ -252,7 +282,7 @@ impl Node {
                 if in_raw_text_element {
                     writer.push_str(data.content.as_str());
                 } else {
-                    encode_text_to_string(data.content.as_str(), writer);
+                    write_escaped_text(writer, data.content.as_str());
                 }
                 if matches!(style, OutputStyle::Pretty) {
                     writer.push('\n');
@@ -274,7 +304,7 @@ impl Node {
                         .map(|parent| &parent.name.ns);
                     if data.name.ns != *parent_ns.unwrap_or(&ns!()) {
                         writer.push_str(" xmlns=\"");
-                        encode_quoted_attribute_to_string(&data.name.ns, writer);
+                        write_escaped_attribute(writer, data.name.ns.as_ref());
                         writer.push('"');
                     }
                     if nesting == 0 {
@@ -308,9 +338,9 @@ impl Node {
                         let value = attr
                             .value
                             .replace("currentColor", current_color.as_ref().unwrap());
-                        encode_quoted_attribute_to_string(&value, writer);
+                        write_escaped_attribute(writer, value.as_str());
                     } else {
-                        encode_quoted_attribute_to_string(&attr.value, writer);
+                        write_escaped_attribute(writer, attr.value.as_ref());
                     }
                     if opts.skip_root_background
                         && nesting == 0

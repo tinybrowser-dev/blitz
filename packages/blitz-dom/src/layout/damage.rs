@@ -619,6 +619,12 @@ impl BaseDocument {
             };
             style.clone()
         };
+        // `display: none` generates no box, so its background, mask, and
+        // content images are never painted and must not be fetched
+        // (<https://drafts.csswg.org/css-display-4/#valdef-display-none>).
+        if style.clone_display().inside() == DisplayInside::None {
+            return;
+        }
         let Some(elem) = node.data.downcast_element_mut() else {
             return;
         };
