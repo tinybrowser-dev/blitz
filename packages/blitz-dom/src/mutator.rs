@@ -470,6 +470,8 @@ impl DocumentMutator<'_> {
                     self.note_placeholder_shown(parent_id);
                     self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
                 }
+                // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — streaming parsing appends CSS in later chunks, so reconsider the parent on every text change.
+                self.maybe_record_node(parent_id);
                 Ok(())
             }
             None => Err(AppendTextErr::NotTextNode),
