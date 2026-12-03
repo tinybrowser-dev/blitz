@@ -61,6 +61,9 @@ pub trait DocMutator {
 
     // https://github.com/servo/html5ever/blob/main/markup5ever/interface/tree_builder.rs — `TreeSink::elem_name` returns a borrow tied to `&self`, so a handle whose names live behind a `RefCell` stages the name and lends it for the call.
     fn with_elem_name(&self, id: NodeId) -> Ref<'_, QualName>;
+
+    // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
+    fn on_node_inserted(&self, _node: NodeId) {}
 }
 
 pub struct BorrowedMutator<'m, 'doc> {
@@ -323,8 +326,12 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
         _flags: ElementFlags,
     ) -> Self::Handle {
         let attrs = attrs.into_iter().map(html5ever_to_blitz_attr).collect();
-        self.document_mutator
-            .with_mutator(|mutr| mutr.create_element(name, attrs))
+        let element = self
+            .document_mutator
+            .with_mutator(|mutr| mutr.create_element(name, attrs));
+        // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
+        self.document_mutator.on_node_inserted(element);
+        element
     }
 
     fn create_comment(&self, text: StrTendril) -> Self::Handle {
@@ -350,12 +357,13 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
 
     fn append(&self, parent_id: &Self::Handle, child: NodeOrText<Self::Handle>) {
         let document = self.get_document();
-        self.document_mutator.with_mutator(|mutr| match child {
+        let inserted = self.document_mutator.with_mutator(|mutr| match child {
             NodeOrText::AppendNode(id) => {
                 if id == document {
-                    return;
+                    return None;
                 }
-                mutr.append_children(*parent_id, &[id])
+                mutr.append_children(*parent_id, &[id]);
+                Some(id)
             }
             // If content to append is text, first attempt to append it to the last child of parent.
             // Else create a new text node and append it to the parent
@@ -366,24 +374,32 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
                 } else {
                     false
                 };
-                if !has_appended {
+                if has_appended {
+                    None
+                } else {
                     let new_child_id = mutr.create_text_node(&text);
                     mutr.append_children(*parent_id, &[new_child_id]);
+                    Some(new_child_id)
                 }
             }
-        })
+        });
+        if let Some(id) = inserted {
+            // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
+            self.document_mutator.on_node_inserted(id);
+        }
     }
 
     // Note: The tree builder promises we won't have a text node after the insertion point.
     // https://github.com/servo/html5ever/blob/main/rcdom/lib.rs#L338
     fn append_before_sibling(&self, sibling_id: &Self::Handle, new_node: NodeOrText<Self::Handle>) {
         let document = self.get_document();
-        self.document_mutator.with_mutator(|mutr| match new_node {
+        let inserted = self.document_mutator.with_mutator(|mutr| match new_node {
             NodeOrText::AppendNode(id) => {
                 if id == document {
-                    return;
+                    return None;
                 }
-                mutr.insert_nodes_before(*sibling_id, &[id])
+                mutr.insert_nodes_before(*sibling_id, &[id]);
+                Some(id)
             }
             // If content to append is text, first attempt to append it to the node before sibling_node
             // Else create a new text node and insert it before sibling_node
@@ -394,12 +410,19 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
                 } else {
                     false
                 };
-                if !has_appended {
+                if has_appended {
+                    None
+                } else {
                     let new_child_id = mutr.create_text_node(&text);
                     mutr.insert_nodes_before(*sibling_id, &[new_child_id]);
+                    Some(new_child_id)
                 }
             }
         });
+        if let Some(id) = inserted {
+            // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
+            self.document_mutator.on_node_inserted(id);
+        }
     }
 
     fn append_based_on_parent_node(
@@ -464,6 +487,8 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
         let attrs = attrs.into_iter().map(html5ever_to_blitz_attr).collect();
         self.document_mutator
             .with_mutator(|mutr| mutr.add_attrs_if_missing(*target, attrs));
+        // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes — an implicitly created `<html>`/`<body>` gains its attributes after insertion.
+        self.document_mutator.on_node_inserted(*target);
     }
 
     fn remove_from_parent(&self, target: &Self::Handle) {
