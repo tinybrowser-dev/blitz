@@ -84,6 +84,11 @@ pub enum ColorScheme {
 pub struct Viewport {
     pub color_scheme: ColorScheme,
     pub window_size: (u32, u32),
+    /// The CSS-pixel size when the host keeps it independently of the rounded
+    /// device-pixel size. Browsers emulate a CSS viewport and rasterize it at
+    /// the device scale factor, so `window_size / scale` can drift when either
+    /// factor is fractional.
+    pub layout_size: Option<(f32, f32)>,
     pub hidpi_scale: f32,
     pub zoom: f32,
 }
@@ -92,6 +97,7 @@ impl Default for Viewport {
     fn default() -> Self {
         Self {
             window_size: (0, 0),
+            layout_size: None,
             hidpi_scale: 1.0,
             zoom: 1.0,
             color_scheme: ColorScheme::Light,
@@ -108,10 +114,18 @@ impl Viewport {
     ) -> Self {
         Self {
             window_size: (physical_width, physical_height),
+            layout_size: None,
             hidpi_scale: scale_factor,
             zoom: 1.0,
             color_scheme,
         }
+    }
+
+    /// Sets the CSS-pixel viewport size independently of `window_size`.
+    #[must_use]
+    pub fn with_layout_size(mut self, width: f32, height: f32) -> Self {
+        self.layout_size = Some((width, height));
+        self
     }
 
     /// Total scaling, computed as `hidpi_scale_factor * zoom`
@@ -123,9 +137,11 @@ impl Viewport {
         self.scale() as f64
     }
 
-    /// The viewport size in CSS pixels (physical window size divided by the
-    /// total scale factor)
+    /// The viewport size in CSS pixels.
     pub fn logical_size(&self) -> (f32, f32) {
+        if let Some(size) = self.layout_size {
+            return size;
+        }
         let scale = self.scale();
         (
             self.window_size.0 as f32 / scale,

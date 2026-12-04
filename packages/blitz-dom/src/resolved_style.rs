@@ -919,12 +919,7 @@ impl BaseDocument {
             }
             ancestor = node.parent;
         }
-        let viewport = self.viewport();
-        let scale = viewport.scale();
-        (
-            viewport.window_size.0 as f32 / scale,
-            viewport.window_size.1 as f32 / scale,
-        )
+        self.viewport().logical_size()
     }
 }
 

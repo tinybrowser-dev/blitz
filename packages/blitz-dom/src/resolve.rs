@@ -185,6 +185,7 @@ impl BaseDocument {
                     (size.width * viewport_scale) as u32,
                     (size.height * viewport_scale) as u32,
                 );
+                sub_viewport.layout_size = Some((size.width, size.height));
                 drop(sub_viewport);
 
                 sub_doc.resolve(current_time_for_animations);

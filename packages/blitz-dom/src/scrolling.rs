@@ -643,14 +643,14 @@ impl BaseDocument {
                 if let Some(root) = self.try_root_element() {
                     let root_id = root.id;
                     let layout = *root.final_layout();
-                    let scale = self.viewport.scale() as f64;
+                    let (logical_width, logical_height) = self.viewport.logical_size();
                     let event = BlitzScrollEvent {
                         scroll_top: offset.y,
                         scroll_left: offset.x,
                         scroll_width: layout.size.width.max(root.scroll_width()) as i32,
                         scroll_height: layout.size.height.max(root.scroll_height()) as i32,
-                        client_width: (self.viewport.window_size.0 as f64 / scale) as i32,
-                        client_height: (self.viewport.window_size.1 as f64 / scale) as i32,
+                        client_width: logical_width as i32,
+                        client_height: logical_height as i32,
                     };
                     self.queue_ua_event(root_id, DomEventData::Scroll(event));
                 }
@@ -796,9 +796,9 @@ impl BaseDocument {
                     }
                     None => (0.0, 0.0),
                 };
-                let scale = self.viewport.scale() as f64;
-                let window_width = self.viewport.window_size.0 as f64 / scale;
-                let window_height = self.viewport.window_size.1 as f64 / scale;
+                let (logical_width, logical_height) = self.viewport.logical_size();
+                let window_width = f64::from(logical_width);
+                let window_height = f64::from(logical_height);
                 let max = Point {
                     x: (content_width - window_width).max(0.0),
                     y: (content_height - window_height).max(0.0),
@@ -1131,9 +1131,9 @@ impl BaseDocument {
             .nodes
             .get(root)
             .map_or_else(WritingMode::empty, crate::Node::writing_mode);
-        let scale = self.viewport.scale() as f64;
-        let viewport_width = self.viewport.window_size.0 as f64 / scale;
-        let viewport_height = self.viewport.window_size.1 as f64 / scale;
+        let (logical_width, logical_height) = self.viewport.logical_size();
+        let viewport_width = f64::from(logical_width);
+        let viewport_height = f64::from(logical_height);
         let scroll = self.viewport_scroll();
         let (x, y) = Self::aligned_offsets(
             (scroll.x, scroll.y),

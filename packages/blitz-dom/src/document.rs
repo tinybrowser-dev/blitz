@@ -710,9 +710,9 @@ impl BaseDocument {
         let position = node.absolute_position(0.0, 0.0);
         let size = node.final_layout().size;
         let viewport = self.viewport();
-        let scale = viewport.scale_f64();
-        let viewport_width = viewport.window_size.0 as f64 / scale;
-        let viewport_height = viewport.window_size.1 as f64 / scale;
+        let (logical_width, logical_height) = viewport.logical_size();
+        let viewport_width = f64::from(logical_width);
+        let viewport_height = f64::from(logical_height);
         let scroll = self.viewport_scroll();
         let margin = viewport_height;
         let x0 = position.x as f64;
@@ -3259,11 +3259,7 @@ impl BaseDocument {
     /// before this method to ensure layout is up to date.
     pub fn element_from_point(&self, x: f32, y: f32) -> Option<NodeId> {
         let viewport = self.viewport();
-        let scale = viewport.scale();
-        let (viewport_width, viewport_height) = (
-            viewport.window_size.0 as f32 / scale,
-            viewport.window_size.1 as f32 / scale,
-        );
+        let (viewport_width, viewport_height) = viewport.logical_size();
         if x < 0.0 || y < 0.0 || x > viewport_width || y > viewport_height {
             return None;
         }
@@ -3290,11 +3286,7 @@ impl BaseDocument {
     /// be resolved before calling this method.
     pub fn elements_from_point(&self, x: f32, y: f32) -> Vec<NodeId> {
         let viewport = self.viewport();
-        let scale = viewport.scale();
-        let (viewport_width, viewport_height) = (
-            viewport.window_size.0 as f32 / scale,
-            viewport.window_size.1 as f32 / scale,
-        );
+        let (viewport_width, viewport_height) = viewport.logical_size();
         if x < 0.0 || y < 0.0 || x > viewport_width || y > viewport_height {
             return Vec::new();
         }
