@@ -64,6 +64,9 @@ pub trait DocMutator {
 
     // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
     fn on_node_inserted(&self, _node: NodeId) {}
+
+    // https://html.spec.whatwg.org/multipage/parsing.html#the-input-stream
+    fn set_current_line(&self, _line_number: u64) {}
 }
 
 pub struct BorrowedMutator<'m, 'doc> {
@@ -308,6 +311,10 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
             self.document_mutator
                 .with_mutator(|mutr| mutr.doc.push_parse_error(msg.into_owned()));
         }
+    }
+
+    fn set_current_line(&self, line_number: u64) {
+        self.document_mutator.set_current_line(line_number);
     }
 
     fn get_document(&self) -> Self::Handle {
