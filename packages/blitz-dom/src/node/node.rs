@@ -95,6 +95,10 @@ pub struct Node {
 
     /// Our Id
     pub id: NodeId,
+    /// The token Stylo's `OpaqueNode` carries on 32-bit targets. Assigned by
+    /// [`crate::NodeTree::insert_with_key`]; see [`crate::tree`].
+    #[cfg(target_pointer_width = "32")]
+    pub(crate) stylo_token: u32,
     /// Our parent's ID
     pub parent: Option<NodeId>,
     // What are our children?
@@ -427,6 +431,8 @@ impl Node {
             tree,
 
             id,
+            #[cfg(target_pointer_width = "32")]
+            stylo_token: 0,
             parent: None,
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
@@ -1279,7 +1285,14 @@ impl Node {
 
     /// The node's identity in Stylo (the key of its snapshot).
     pub(crate) fn opaque(&self) -> OpaqueNode {
-        OpaqueNode(self.id.as_u64() as usize)
+        #[cfg(target_pointer_width = "64")]
+        {
+            OpaqueNode(self.id.as_u64() as usize)
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            OpaqueNode(self.stylo_token as usize)
+        }
     }
 
     pub fn print_tree(&self, level: usize) {

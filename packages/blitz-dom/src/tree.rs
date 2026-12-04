@@ -1,10 +1,13 @@
 //! Versioned storage for the nodes of the DOM tree.
 
 use std::cell::{Cell, RefCell};
+#[cfg(any(target_pointer_width = "32", test))]
+use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use selectors::matching::QuirksMode;
+use style::dom::OpaqueNode;
 use style::servo_arc::Arc as ServoArc;
 use url::Url;
 
@@ -29,6 +32,39 @@ fn to_id(key: NodeKey) -> NodeId {
     NodeId::from_u64(key.data().as_ffi())
 }
 
+/// Maps the pointer-sized token Stylo sees back to the versioned [`NodeId`].
+///
+/// `OpaqueNode` is a `usize`, so on a 32-bit target it cannot carry the 32-bit
+/// version half of a `NodeId`. Each node then gets a token instead. Tokens are
+/// never reused: a stale `OpaqueNode` (for example the key of an animation set
+/// whose node was removed) must not resolve to a later node.
+#[cfg(any(target_pointer_width = "32", test))]
+#[derive(Default)]
+struct StyloTokens {
+    next: u32,
+    by_token: HashMap<u32, NodeId>,
+}
+
+#[cfg(any(target_pointer_width = "32", test))]
+impl StyloTokens {
+    fn intern(&mut self, id: NodeId) -> u32 {
+        self.next = self
+            .next
+            .checked_add(1)
+            .expect("Stylo opaque node token space exhausted");
+        self.by_token.insert(self.next, id);
+        self.next
+    }
+
+    fn resolve(&self, token: u32) -> Option<NodeId> {
+        self.by_token.get(&token).copied()
+    }
+
+    fn release(&mut self, token: u32) {
+        self.by_token.remove(&token);
+    }
+}
+
 /// The versioned map in which the nodes of the DOM tree are stored, backed by
 /// a [`slotmap::SlotMap`].
 ///
@@ -38,6 +74,10 @@ fn to_id(key: NodeKey) -> NodeId {
 /// `None`, and indexing panics) instead of aliasing the new occupant.
 pub struct NodeTree {
     map: SlotMap<NodeKey, Node>,
+    /// The reverse map for the tokens in [`Node::stylo_token`] on 32-bit
+    /// targets, where a `NodeId` does not fit in Stylo's `OpaqueNode`.
+    #[cfg(target_pointer_width = "32")]
+    stylo_tokens: StyloTokens,
     /// Bumped whenever box geometry may have moved (layout ran or a scroll
     /// offset changed). Values derived from `final_layout()` (e.g. hoisted
     /// paint child offsets) are memoised against it. Starts at 1 so that a
@@ -63,6 +103,8 @@ impl NodeTree {
     pub(crate) fn new() -> Self {
         Self {
             map: SlotMap::with_key(),
+            #[cfg(target_pointer_width = "32")]
+            stylo_tokens: StyloTokens::default(),
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
@@ -143,12 +185,36 @@ impl NodeTree {
 
     /// Insert a node constructed with knowledge of its own id.
     pub(crate) fn insert_with_key(&mut self, f: impl FnOnce(NodeId) -> Node) -> NodeId {
-        to_id(self.map.insert_with_key(|key| f(to_id(key))))
+        let id = to_id(self.map.insert_with_key(|key| f(to_id(key))));
+        #[cfg(target_pointer_width = "32")]
+        {
+            let token = self.stylo_tokens.intern(id);
+            self.map
+                .get_mut(to_key(id))
+                .expect("the node just inserted")
+                .stylo_token = token;
+        }
+        id
     }
 
     /// Remove the node with the given id, returning it if it was still live.
     pub(crate) fn remove(&mut self, id: NodeId) -> Option<Node> {
-        self.map.remove(to_key(id))
+        let node = self.map.remove(to_key(id))?;
+        #[cfg(target_pointer_width = "32")]
+        self.stylo_tokens.release(node.stylo_token);
+        Some(node)
+    }
+
+    /// Resolve a Stylo `OpaqueNode` back to the versioned id it was made from.
+    pub(crate) fn node_for_opaque(&self, opaque: OpaqueNode) -> Option<NodeId> {
+        #[cfg(target_pointer_width = "64")]
+        {
+            Some(NodeId::from_u64(opaque.id() as u64))
+        }
+        #[cfg(target_pointer_width = "32")]
+        {
+            self.stylo_tokens.resolve(opaque.id() as u32)
+        }
     }
 
     /// Iterate over all live `(NodeId, &Node)` pairs.
@@ -177,5 +243,31 @@ impl IndexMut<NodeId> for NodeTree {
     #[inline]
     fn index_mut(&mut self, id: NodeId) -> &mut Node {
         &mut self.map[to_key(id)]
+    }
+}
+
+#[cfg(test)]
+mod stylo_token_tests {
+    use super::StyloTokens;
+    use blitz_traits::node_id::NodeId;
+
+    #[test]
+    fn tokens_round_trip_the_versioned_node_id() {
+        let mut tokens = StyloTokens::default();
+        let first = NodeId::from_u64(0x1_0000_0008);
+        let second = NodeId::from_u64(0x7_0000_0008);
+        let first_token = tokens.intern(first);
+        let second_token = tokens.intern(second);
+        assert_ne!(first_token, second_token);
+        assert_eq!(tokens.resolve(first_token), Some(first));
+        assert_eq!(tokens.resolve(second_token), Some(second));
+    }
+
+    #[test]
+    fn a_released_token_never_resolves_again() {
+        let mut tokens = StyloTokens::default();
+        let token = tokens.intern(NodeId::from_u64(0x1_0000_0008));
+        tokens.release(token);
+        assert_eq!(tokens.resolve(token), None);
     }
 }

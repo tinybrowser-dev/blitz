@@ -77,7 +77,11 @@ impl crate::document::BaseDocument {
         // Mark actively animating nodes as dirty
         let mut sets = self.animations.sets.write();
         for (key, set) in sets.iter_mut() {
-            let node_id = NodeId::from_u64(key.node.id() as u64);
+            let Some(node_id) = self.nodes.node_for_opaque(key.node) else {
+                set.animations.clear();
+                set.transitions.clear();
+                continue;
+            };
 
             // Drop animations belonging to nodes that are no longer in the
             // document. A removed element is never restyled, so it would never
@@ -220,7 +224,9 @@ impl crate::document::BaseDocument {
             .extend(nodes_needing_style_image_flush);
 
         for opaque in self.snapshots.keys() {
-            let id = NodeId::from_u64(opaque.id() as u64);
+            let Some(id) = self.nodes.node_for_opaque(*opaque) else {
+                continue;
+            };
             if let Some(node) = self.nodes.get_mut(id) {
                 node.set_has_snapshot(false);
             }
@@ -229,7 +235,11 @@ impl crate::document::BaseDocument {
 
         let mut sets = self.animations.sets.write();
         for (key, set) in sets.iter_mut() {
-            let node_id = NodeId::from_u64(key.node.id() as u64);
+            let Some(node_id) = self.nodes.node_for_opaque(key.node) else {
+                set.animations.clear();
+                set.transitions.clear();
+                continue;
+            };
             let pseudo_element = pseudo_element_css(key.pseudo_element.as_ref());
             // A transition that appeared during this traversal starts now: the
             // tick above runs before style computation, so the creation is
@@ -293,7 +303,9 @@ impl crate::document::BaseDocument {
             if sets.keys().any(|key| key.node == node) {
                 continue;
             }
-            let node_id = NodeId::from_u64(node.id() as u64);
+            let Some(node_id) = self.nodes.node_for_opaque(node) else {
+                continue;
+            };
             if let Some(data) = self.nodes.get(node_id).and_then(|node| node.element_data()) {
                 data.may_have_animations.store(false, Ordering::Relaxed);
             }
