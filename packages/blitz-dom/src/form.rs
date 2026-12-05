@@ -5,13 +5,13 @@ use crate::{
     BaseDocument, ElementData,
     traversal::{AncestorTraverser, TreeTraverser},
 };
-use style_dom::ElementState;
 use blitz_traits::{
     navigation::NavigationOptions,
     net::{Body, Entry, EntryValue, FormData, Method},
 };
 use core::str::FromStr;
 use std::fmt::Display;
+use style_dom::ElementState;
 
 /// https://url.spec.whatwg.org/#default-encode-set
 const DEFAULT_ENCODE_SET: percent_encoding::AsciiSet = percent_encoding::CONTROLS
@@ -85,7 +85,9 @@ impl BaseDocument {
         submitter_id: Option<NodeId>,
     ) -> Option<FormPlan> {
         let node = self.get_node(node_id)?;
-        node.data.is_element_with_tag_name(&local_name!("form")).then_some(())?;
+        node.data
+            .is_element_with_tag_name(&local_name!("form"))
+            .then_some(())?;
         let element = node.element_data()?;
         let method = get_form_attr(
             self,
@@ -177,17 +179,15 @@ impl BaseDocument {
             }
 
             let element_type = element.attr(local_name!("type"));
-            let type_is = |name: &str| {
-                element_type.is_some_and(|value| value.eq_ignore_ascii_case(name))
-            };
+            let type_is =
+                |name: &str| element_type.is_some_and(|value| value.eq_ignore_ascii_case(name));
 
             // A datalist descendant, a disabled field, a non-submitter button,
             // or an unchecked checkbox/radio contributes nothing.
             if datalist_ancestor(self, node.id)
                 || element.attr(local_name!("disabled")).is_some()
                 || self.disabled_by_fieldset(node.id)
-                || (element.name.local == local_name!("button")
-                    && Some(node.id) != submitter_id)
+                || (element.name.local == local_name!("button") && Some(node.id) != submitter_id)
                 || (element.name.local == local_name!("input")
                     && ((type_is("checkbox") || type_is("radio"))
                         && !element.checkbox_input_checked().unwrap_or(false))
@@ -222,7 +222,9 @@ impl BaseDocument {
                 continue;
             }
 
-            let Some(name) = element.attr(local_name!("name")).filter(|name| !name.is_empty())
+            let Some(name) = element
+                .attr(local_name!("name"))
+                .filter(|name| !name.is_empty())
             else {
                 continue;
             };
@@ -277,7 +279,9 @@ impl BaseDocument {
         let mut node = node_id;
         while let Some(parent) = self.get_node(node).and_then(|current| current.parent) {
             let is_fieldset = self.get_node(parent).is_some_and(|current| {
-                current.data.is_element_with_tag_name(&local_name!("fieldset"))
+                current
+                    .data
+                    .is_element_with_tag_name(&local_name!("fieldset"))
                     && current.data.has_attr(local_name!("disabled"))
             });
             if is_fieldset && !self.inside_first_legend(node, parent) {
@@ -536,6 +540,7 @@ impl BaseDocument {
                     name: entry.name,
                     value: EntryValue::String(value),
                 }),
+                #[cfg(feature = "file-input")]
                 FormEntryValue::File(node_id) => {
                     let files = self
                         .get_node(node_id)
@@ -574,6 +579,7 @@ pub(crate) enum FormEntryValue {
     /// A text-like value (a normal control, a checkbox value, or `_charset_`).
     Text(String),
     /// A file control; `submit_form` reads its `ElementData::file_data`.
+    #[cfg(feature = "file-input")]
     File(NodeId),
 }
 
