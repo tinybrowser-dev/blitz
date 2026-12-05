@@ -1,7 +1,10 @@
 //! Fragment navigation: resolving a URL fragment (the `#...` part) to an element
 //! and scrolling the viewport to it.
 
-use blitz_dom::{Document, DocumentConfig, FontContext, ScrollBehavior, ScrollLogicalPosition};
+use blitz_dom::{
+    Document, DocumentConfig, FontContext, ScrollBehavior, ScrollIntoViewContainer,
+    ScrollLogicalPosition,
+};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::{
     events::{
@@ -207,6 +210,7 @@ fn scroll_into_view_smooth_animates() {
         ScrollBehavior::Smooth,
         ScrollLogicalPosition::Start,
         ScrollLogicalPosition::Nearest,
+        ScrollIntoViewContainer::All,
     );
     assert!(doc.is_animating());
 
@@ -230,7 +234,13 @@ fn scroll_into_view_aligns_each_axis() {
         (ScrollLogicalPosition::Nearest, 300.0, 850.0),
     ] {
         doc.set_viewport_scroll(blitz_dom::Point::ZERO);
-        doc.scroll_into_view(target, ScrollBehavior::Instant, position, position);
+        doc.scroll_into_view(
+            target,
+            ScrollBehavior::Instant,
+            position,
+            position,
+            ScrollIntoViewContainer::All,
+        );
         assert_eq!(doc.viewport_scroll().x, expected_x);
         assert_eq!(doc.viewport_scroll().y, expected_y);
     }
@@ -241,6 +251,7 @@ fn scroll_into_view_aligns_each_axis() {
         ScrollBehavior::Instant,
         ScrollLogicalPosition::Start,
         ScrollLogicalPosition::End,
+        ScrollIntoViewContainer::All,
     );
     assert_eq!(doc.viewport_scroll().x, 300.0);
     assert_eq!(doc.viewport_scroll().y, 1000.0);
@@ -257,6 +268,7 @@ fn scroll_into_view_nearest_preserves_visible_target() {
         ScrollBehavior::Instant,
         ScrollLogicalPosition::Nearest,
         ScrollLogicalPosition::Nearest,
+        ScrollIntoViewContainer::All,
     );
 
     assert_eq!(doc.viewport_scroll().x, 500.0);

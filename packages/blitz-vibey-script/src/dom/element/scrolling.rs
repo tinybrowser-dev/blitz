@@ -2,7 +2,7 @@
 
 use crate::dom::to_rust_string;
 use crate::dom::{dom_ctx, this_node_id};
-use blitz_dom::{NodeId, ScrollBehavior, ScrollLogicalPosition};
+use blitz_dom::{NodeId, ScrollBehavior, ScrollIntoViewContainer, ScrollLogicalPosition};
 use boa_engine::{Context, JsResult, JsValue};
 use boa_engine::{JsNativeError, js_string};
 
@@ -263,6 +263,12 @@ pub(super) fn scroll_into_view(
     let node_id = this_node_id(this)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.resolve(0.0);
-    doc.scroll_into_view(node_id, behavior, block, inline);
+    doc.scroll_into_view(
+        node_id,
+        behavior,
+        block,
+        inline,
+        ScrollIntoViewContainer::All,
+    );
     Ok(JsValue::undefined())
 }

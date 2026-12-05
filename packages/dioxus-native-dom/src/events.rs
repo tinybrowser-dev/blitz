@@ -1,5 +1,6 @@
 use blitz_dom::{
     BaseDocument, Node, ScrollBehavior as BlitzScrollBehavior,
+    ScrollIntoViewContainer as BlitzScrollIntoViewContainer,
     ScrollLogicalPosition as BlitzScrollLogicalPosition,
 };
 use blitz_traits::events::{
@@ -313,7 +314,13 @@ impl RenderedElementBacking for NodeHandle {
             ScrollLogicalPosition::End => BlitzScrollLogicalPosition::End,
             ScrollLogicalPosition::Nearest => BlitzScrollLogicalPosition::Nearest,
         };
-        doc.scroll_into_view(node_id, behavior, vertical, horizontal);
+        doc.scroll_into_view(
+            node_id,
+            behavior,
+            vertical,
+            horizontal,
+            BlitzScrollIntoViewContainer::All,
+        );
 
         Box::pin(async { Ok(()) })
     }
