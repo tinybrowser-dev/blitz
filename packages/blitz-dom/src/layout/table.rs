@@ -975,6 +975,14 @@ impl TableCollector<'_> {
             DisplayInside::None => {
                 node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             }
+            DisplayInside::Ruby
+            | DisplayInside::RubyBase
+            | DisplayInside::RubyBaseContainer
+            | DisplayInside::RubyText
+            | DisplayInside::RubyTextContainer
+            | DisplayInside::WebkitBox => {
+                node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+            }
         }
     }
 }

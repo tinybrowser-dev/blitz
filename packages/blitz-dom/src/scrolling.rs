@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use blitz_traits::events::{BlitzScrollEvent, DomEventData};
+use blitz_traits::events::{BlitzScrollEvent, DomEvent, DomEventData, EventDispatchSource};
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use style::logical_geometry::{PhysicalSide, WritingMode};
@@ -444,14 +444,8 @@ impl BaseDocument {
         }
 
         let has_changed = self.write_scroll_offset(target, end);
-
-        // An instant scroll completes here. `write_scroll_offset` queued the
-        // `scroll` entry, and the scroll steps fire `scrollend` after it. A
-        // user scroll's momentum is not modelled, so only a programmatic one
-        // has an end to report
-        // (<https://drafts.csswg.org/cssom-view/#scrolling-events>).
-        if has_changed && request.source == ScrollSource::Programmatic {
-            self.note_scroll_ended(scroll_event_target(target));
+        if has_changed && self.tracks_scroll_end(request.source) {
+            self.track_scroll(target);
         }
 
         // Transfer the delta the target could not consume to the next scroller in the chain.
@@ -640,18 +634,9 @@ impl BaseDocument {
                     return false;
                 }
 
-                if let Some(root) = self.try_root_element() {
-                    let root_id = root.id;
-                    let layout = *root.final_layout();
-                    let (logical_width, logical_height) = self.viewport.logical_size();
-                    let event = BlitzScrollEvent {
-                        scroll_top: offset.y,
-                        scroll_left: offset.x,
-                        scroll_width: layout.size.width.max(root.scroll_width()) as i32,
-                        scroll_height: layout.size.height.max(root.scroll_height()) as i32,
-                        client_width: logical_width as i32,
-                        client_height: logical_height as i32,
-                    };
+                if let Some(root_id) = self.try_root_element().map(|root| root.id)
+                    && let Some(event) = self.viewport_scroll_event_data()
+                {
                     self.queue_ua_event(root_id, DomEventData::Scroll(event));
                 }
 
@@ -670,18 +655,8 @@ impl BaseDocument {
                     return false;
                 }
 
-                let scroll_width = node.scroll_width();
-                let scroll_height = node.scroll_height();
-                let layout = *node.final_layout();
                 self.nodes.bump_geometry_generation();
-                let event = BlitzScrollEvent {
-                    scroll_top: offset.y,
-                    scroll_left: offset.x,
-                    scroll_width: scroll_width as i32,
-                    scroll_height: scroll_height as i32,
-                    client_width: layout.size.width as i32,
-                    client_height: layout.size.height as i32,
-                };
+                let event = self.nodes[node_id].scroll_event_data();
                 self.queue_ua_event(node_id, DomEventData::Scroll(event));
 
                 self.note_scrolled(ScrollEventTarget::Element(node_id));
@@ -690,6 +665,85 @@ impl BaseDocument {
                 true
             }
         }
+    }
+
+    /// The data of a `scroll` or `scrollend` event for the viewport
+    pub(crate) fn viewport_scroll_event_data(&self) -> Option<BlitzScrollEvent> {
+        let root = self.try_root_element()?;
+        let offset = self.viewport_scroll();
+        let layout = *root.final_layout();
+        let scale = self.viewport.scale() as f64;
+        Some(BlitzScrollEvent {
+            scroll_top: offset.y,
+            scroll_left: offset.x,
+            scroll_width: layout.size.width.max(root.scroll_width()) as i32,
+            scroll_height: layout.size.height.max(root.scroll_height()) as i32,
+            client_width: (self.viewport.window_size.0 as f64 / scale) as i32,
+            client_height: (self.viewport.window_size.1 as f64 / scale) as i32,
+        })
+    }
+
+    /// Whether a scroll from `source` is followed by a `scrollend` event. Programmatic
+    /// scrolls and flings end when they settle; other user scrolls are not tracked yet.
+    fn tracks_scroll_end(&self, source: ScrollSource) -> bool {
+        source == ScrollSource::Programmatic || self.scroll_animations.fling.is_some()
+    }
+
+    /// Record that a scroller moved, so that it gets a `scrollend` event once it settles
+    fn track_scroll(&mut self, target: ScrollTarget) {
+        let target = self.canonical_scroll_target(target);
+        if !self.active_scroll_nodes.contains(&target) {
+            self.active_scroll_nodes.push(target);
+        }
+    }
+
+    /// Queue a `scrollend` event for each scroller which moved and which no scroll
+    /// animation is still moving.
+    pub(crate) fn queue_scrollend_events(&mut self) {
+        if self.active_scroll_nodes.is_empty() {
+            return;
+        }
+        if self.scroll_animations.fling.is_some() {
+            return;
+        }
+        let animating: Vec<ScrollTarget> = self.scroll_animations.smooth.keys().copied().collect();
+        // Taken and put back to reuse the allocation
+        let mut active = std::mem::take(&mut self.active_scroll_nodes);
+        active.retain(|&target| {
+            if animating.contains(&target) {
+                return true;
+            }
+            self.queue_scrollend_event(target);
+            false
+        });
+        self.active_scroll_nodes = active;
+    }
+
+    fn queue_scrollend_event(&mut self, target: ScrollTarget) {
+        // Scrollers removed since they moved are pruned here, rather than on removal
+        let event_target = match target {
+            ScrollTarget::Viewport => self.root_node().id,
+            ScrollTarget::Node(node_id) => match self.nodes.get(node_id) {
+                Some(node) if node.is_element() && node.flags.is_in_document() => node_id,
+                _ => return,
+            },
+        };
+        let data = match target {
+            ScrollTarget::Viewport => match self.viewport_scroll_event_data() {
+                Some(data) => data,
+                None => return,
+            },
+            ScrollTarget::Node(node_id) => self.nodes[node_id].scroll_event_data(),
+        };
+        let mut event = DomEvent::new(
+            event_target,
+            DomEventData::ScrollEnd(data),
+            EventDispatchSource::UserAgent,
+        );
+        // A viewport `scrollend` targets the document and bubbles to the window
+        event.bubbles = target == ScrollTarget::Viewport;
+        self.queue_event(event);
+        self.note_scroll_ended(scroll_event_target(target));
     }
 
     pub fn scroll_node_by(&mut self, node_id: NodeId, x: f64, y: f64) {
@@ -1089,7 +1143,10 @@ impl BaseDocument {
         let scroll = *container.scroll_offset();
         let client_width = container.client_width() as f64;
         let client_height = container.client_height() as f64;
+        #[cfg(feature = "writing-mode")]
         let writing_mode = container.writing_mode();
+        #[cfg(not(feature = "writing-mode"))]
+        let writing_mode = WritingMode::empty();
         let (x, y) = Self::aligned_offsets(
             (scroll.x, scroll.y),
             (client_width, client_height),
@@ -1127,10 +1184,13 @@ impl BaseDocument {
             target.scroll_offset().y as f32,
         );
         let target_size = target.final_layout().size;
+        #[cfg(feature = "writing-mode")]
         let writing_mode = self
             .nodes
             .get(root)
             .map_or_else(WritingMode::empty, crate::Node::writing_mode);
+        #[cfg(not(feature = "writing-mode"))]
+        let writing_mode = WritingMode::empty();
         let (logical_width, logical_height) = self.viewport.logical_size();
         let viewport_width = f64::from(logical_width);
         let viewport_height = f64::from(logical_height);
@@ -1298,13 +1358,14 @@ impl BaseDocument {
                 x: scroll_to.start.x + (scroll_to.end.x - scroll_to.start.x) * eased,
                 y: scroll_to.start.y + (scroll_to.end.y - scroll_to.start.y) * eased,
             };
-            self.write_scroll_offset(target, position);
+            if self.write_scroll_offset(target, position) {
+                self.track_scroll(target);
+            }
 
             if progress >= 1.0 {
                 // The smooth scroll has arrived: the next scroll steps report
                 // its end after the final `scroll` entry
                 // (<https://drafts.csswg.org/cssom-view/#scrolling-events>).
-                self.note_scroll_ended(scroll_event_target(target));
                 self.scroll_animations.smooth.remove(&target);
             }
         }

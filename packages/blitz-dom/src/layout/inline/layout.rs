@@ -125,6 +125,7 @@ fn slot_line_advance(slot_width: f32, scale: f32, slack: f32, layout_advance: f3
     advance.clamp(0.0, layout_advance.max(0.0))
 }
 
+#[cfg(feature = "floats")]
 fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack: f32) {
     // With huge insets, f32 rounding can make the slot slightly wider than the layout
     let layout_advance = state.layout_max_advance();

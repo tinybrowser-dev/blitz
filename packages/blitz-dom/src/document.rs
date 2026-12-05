@@ -8,7 +8,7 @@ use crate::net::{
     Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler, StylesheetLoader,
 };
 use crate::node::{ImageData, NodeFlags, RasterImageData, SpecialElementData, Status, TextBrush};
-use crate::scrolling::ScrollAnimations;
+use crate::scrolling::{ScrollAnimations, ScrollTarget};
 use crate::selection::TextSelection;
 use crate::stylo::{BlitzNode, UserAgentStylesheet, init_stylo_prefs};
 use crate::stylo::{DeviceChanges, make_device, make_media_data};
@@ -380,6 +380,9 @@ pub struct BaseDocument {
     /// The scrolling boxes whose scroll operation completed since the last
     /// scroll steps, in order
     pub(crate) pending_scrollends: Vec<crate::scrolling::ScrollEventTarget>,
+    /// Scrollers which moved under a programmatic scroll or a fling and have
+    /// not reported `scrollend` yet
+    pub(crate) active_scroll_nodes: Vec<ScrollTarget>,
     /// The CSS animation and transition lifecycle changes the last resolve
     /// observed, waiting for the embedder to fire them in the document's
     /// realm (<https://drafts.csswg.org/css-animations-1/#events>).
@@ -958,6 +961,7 @@ impl BaseDocument {
             scroll_animations: ScrollAnimations::default(),
             pending_scrolls: Vec::new(),
             pending_scrollends: Vec::new(),
+            active_scroll_nodes: Vec::new(),
             pending_animation_events: Vec::new(),
             pending_font_face_events: Vec::new(),
             font_face_states: HashMap::new(),
@@ -3634,6 +3638,34 @@ impl BaseDocument {
         true
     }
 
+    /// Focus the nearest inclusive ancestor of `target` that is focussable (including
+    /// `tabindex="-1"` elements), or clear focus if there is none. A disabled element
+    /// ends the search without changing focus.
+    pub fn focus_nearest_focussable_ancestor(&mut self, target: NodeId) {
+        let mut maybe_node_id = Some(target);
+        let focus_target = loop {
+            let Some(node_id) = maybe_node_id else {
+                break None;
+            };
+            let node = &self.nodes[node_id];
+            if let Some(el) = node.element_data() {
+                if el.has_attr(local_name!("disabled")) {
+                    return;
+                }
+                if el.is_focussable || el.attr_parsed::<i32>(local_name!("tabindex")).is_some() {
+                    break Some(node_id);
+                }
+            }
+            maybe_node_id = node.parent;
+        };
+
+        if let Some(node_id) = focus_target {
+            self.set_focus_to_with_source(node_id, FocusSource::Pointer);
+        } else {
+            self.clear_focus();
+        }
+    }
+
     pub fn active_node(&mut self) -> bool {
         let Some(hover_node_id) = self.get_hover_node_id() else {
             return false;
@@ -4351,6 +4383,16 @@ impl BaseDocument {
         (pos, *self.nodes[node_id].unrounded_layout())
     }
 
+    /// The page scroll to take off a node's position to get client coordinates. Zero for a
+    /// box anchored to the viewport (see [`Node::is_viewport_anchored`]), which does not move
+    /// with the page.
+    fn client_scroll_offset(&self, node: &Node) -> crate::Point<f64> {
+        match node.is_viewport_anchored() {
+            true => crate::Point::ZERO,
+            false => self.viewport_scroll(),
+        }
+    }
+
     /// Computes the size and position of the `Node` relative to the viewport
     pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
         // Non-atomic inline elements have no layout box of their own: return
@@ -4374,7 +4416,8 @@ impl BaseDocument {
             ),
             None => (pos, layout.size),
         };
-        let scroll = self.viewport_scroll();
+        let scroll = self.client_scroll_offset(node);
+
         Some(BoundingRect {
             x: snap_to_layout_unit(origin.x as f64 - scroll.x),
             y: snap_to_layout_unit(origin.y as f64 - scroll.y),
@@ -4431,13 +4474,14 @@ impl BaseDocument {
         let first = rects.next()?;
         let bounds = rects.fold(first, BoundingRect::union);
 
+        // Resolve the offsetParent from the inline root (the root itself if it is positioned)
+        let inline_root = node.inline_root_ancestor()?;
+
         // Fragment rects are viewport-relative; convert to document-relative
-        let scroll = self.viewport_scroll();
+        let scroll = self.client_scroll_offset(inline_root);
         let mut x = first.x + scroll.x;
         let mut y = first.y + scroll.y;
 
-        // Resolve the offsetParent from the inline root (the root itself if it is positioned)
-        let inline_root = node.inline_root_ancestor()?;
         let static_element = node.is_statically_positioned();
         let offset_parent = if inline_root.is_offset_parent(static_element) {
             Some(inline_root)
@@ -4487,8 +4531,9 @@ impl BaseDocument {
 
         // Fragment boxes are relative to the inline root's border box.
         let (root_pos, _) = self.physical_unrounded_geometry(inline_root.id);
-        let origin_x = root_pos.x as f64 - self.viewport_scroll().x;
-        let origin_y = root_pos.y as f64 - self.viewport_scroll().y;
+        let scroll = self.client_scroll_offset(inline_root);
+        let origin_x = root_pos.x as f64 - scroll.x;
+        let origin_y = root_pos.y as f64 - scroll.y;
 
         Some(fragments.map(move |rect| BoundingRect {
             x: snap_to_layout_unit(origin_x + rect.left as f64),
