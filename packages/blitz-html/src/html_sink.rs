@@ -192,15 +192,15 @@ impl DocumentHtmlParser<BorrowedMutator<'_, '_>> {
         } else {
             // Parse as HTML
             let quirks_mode = parser_quirks(mutr.doc.quirks_mode());
+            let scripting_enabled = mutr.doc.scripting_enabled();
             let mut sink = DocumentHtmlParser::new(mutr);
             sink.is_xml = false;
             let opts = ParseOpts {
                 tokenizer: TokenizerOpts::default(),
                 tree_builder: TreeBuilderOpts {
                     exact_errors: false,
-                    // Scripting is enabled, so `<noscript>` is text
-                    // (<https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>).
-                    scripting_enabled: true,
+                    // <https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>
+                    scripting_enabled,
                     iframe_srcdoc: false,
                     // The doctype is a real document child; the sink keeps it.
                     drop_doctype: false,
@@ -233,15 +233,15 @@ impl DocumentHtmlParser<BorrowedMutator<'_, '_>> {
         html: &str,
     ) {
         let quirks_mode = parser_quirks(mutr.doc.quirks_mode());
+        let scripting_enabled = mutr.doc.scripting_enabled();
         let sink = DocumentHtmlParser::new(mutr);
 
         let opts = ParseOpts {
             tokenizer: TokenizerOpts::default(),
             tree_builder: TreeBuilderOpts {
                 exact_errors: false,
-                // Scripting is enabled, so `<noscript>` is text
-                // (<https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>).
-                scripting_enabled: true,
+                // <https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>
+                scripting_enabled,
                 iframe_srcdoc: false,
                 drop_doctype: true,
                 quirks_mode,

@@ -53,6 +53,12 @@ pub struct DocumentConfig {
     /// The CSS media type used to evaluate `@media` rules.
     /// Defaults to [`MediaType::screen`].
     pub media_type: Option<MediaType>,
+    /// The document's scripting flag, which html5ever consults when parsing
+    /// `<noscript>`: with scripting enabled its contents are raw text, and with
+    /// scripting disabled they are ordinary markup.
+    /// (<https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>)
+    /// Defaults to `true`.
+    pub scripting_enabled: bool,
     /// Strategy for Stylo's style traversal.
     /// Defaults to [`StyleThreading::Sequential`].
     pub style_threading: StyleThreading,
@@ -96,6 +102,7 @@ impl Default for DocumentConfig {
             image_settle: None,
             font_ctx: None,
             media_type: None,
+            scripting_enabled: true,
             style_threading: StyleThreading::default(),
             incremental: None,
             abort_signal: None,

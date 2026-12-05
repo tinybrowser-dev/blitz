@@ -287,6 +287,10 @@ pub struct BaseDocument {
     pub(crate) viewport: Viewport,
     /// CSS media type used to evaluate `@media` rules.
     pub(crate) media_type: MediaType,
+    /// The document's scripting flag, consulted by the HTML parser when it
+    /// decides how to read a `<noscript>` element.
+    /// (<https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>)
+    pub(crate) scripting_enabled: bool,
     /// Changes to the stylist [`Device`] that have been requested since the
     /// last [`resolve`](Self::resolve), to be applied (coalesced into a single
     /// device rebuild) at the start of the next resolve.
@@ -893,6 +897,7 @@ impl BaseDocument {
             nodes_to_id,
             viewport,
             media_type,
+            scripting_enabled: config.scripting_enabled,
             pending_device_changes: DeviceChanges::empty(),
             flags: DocumentFlags::empty(),
             style_threading: config.style_threading,
@@ -1365,6 +1370,12 @@ impl BaseDocument {
     /// The quirks mode style matching and author stylesheets use.
     pub fn quirks_mode(&self) -> QuirksMode {
         self.nodes.quirks_mode()
+    }
+
+    /// The document's scripting flag.
+    /// (<https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>)
+    pub fn scripting_enabled(&self) -> bool {
+        self.scripting_enabled
     }
 
     /// Applies a parser quirks mode unless the caller locked one in
