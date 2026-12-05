@@ -96,7 +96,8 @@ fn is_presentation_attribute(tag: &str, name: &str) -> bool {
         // `marker-*`, `text-anchor`, ...) name properties Stylo only parses
         // for Gecko, so they are left out until Servo's Stylo supports them.
         "alignment-baseline" | "baseline-shift" | "clip-path" | "color" | "cursor"
-        | "direction" | "display" | "fill-opacity" | "fill-rule" | "filter" | "font-family"
+        | "direction" | "display" | "dominant-baseline" | "fill-opacity" | "fill-rule"
+        | "filter" | "font-family"
         | "font-size" | "font-size-adjust" | "font-stretch" | "font-style" | "font-variant"
         | "font-weight" | "image-rendering" | "letter-spacing" | "mask" | "mask-type"
         | "opacity" | "overflow" | "pointer-events" | "stroke" | "stroke-dasharray"
