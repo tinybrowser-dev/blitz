@@ -669,7 +669,13 @@ impl Node {
     }
 
     fn first_slot_with_name(&self, shadow_root_id: NodeId, desired: &str) -> Option<NodeId> {
-        let mut stack: Vec<NodeId> = self.with(shadow_root_id).children.iter().rev().copied().collect();
+        let mut stack: Vec<NodeId> = self
+            .with(shadow_root_id)
+            .children
+            .iter()
+            .rev()
+            .copied()
+            .collect();
         while let Some(id) = stack.pop() {
             let node = self.with(id);
             if node.is_html_slot() && node.attr(local_name!("name")).unwrap_or("") == desired {
@@ -1879,9 +1885,7 @@ impl Node {
             && y >= (overflow.y0 / scale) as f32
             && y <= (overflow.y1 / scale) as f32;
 
-        let is_root_element = self
-            .containing_block()
-            .is_none_or(|cb| matches!(self.tree()[cb].data, NodeData::Document(_)));
+        let is_root_element = self.is_root_element();
 
         if !is_root_element
             && !matches_self
@@ -2011,9 +2015,12 @@ impl Node {
                 let scale = layout.scale();
                 let y = y - ild.block_offset;
 
+                let scaled_y = y * scale;
+                // https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
                 if !clips_point
+                    && (0.0..=layout.height()).contains(&scaled_y)
                     && let Some((cluster, _side)) =
-                        Cluster::from_point_exact(layout, x * scale, y * scale)
+                        Cluster::from_point_exact(layout, x * scale, scaled_y)
                 {
                     let node_id = cluster.style().brush.id;
                     if let Some(text_node) = self.tree().get(node_id)
@@ -2302,9 +2309,9 @@ impl Node {
     /// physical layout, which is already in physical coordinates.
     fn physical_unrounded_layout(&self, node: &Node) -> taffy::Layout {
         #[cfg(feature = "writing-mode")]
-        let vertical_placer = node.containing_block().is_some_and(|parent| {
-            self.with(parent).layout_data().writing_mode.is_vertical()
-        });
+        let vertical_placer = node
+            .containing_block()
+            .is_some_and(|parent| self.with(parent).layout_data().writing_mode.is_vertical());
         #[cfg(not(feature = "writing-mode"))]
         let vertical_placer = false;
         if vertical_placer {
