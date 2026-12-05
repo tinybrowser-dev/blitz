@@ -35,6 +35,8 @@ use cursor_icon::CursorIcon;
 use linebender_resource_handle::Blob;
 use markup5ever::{LocalName, local_name};
 use parley::{FontContext, PlainEditorDriver};
+#[cfg(not(feature = "parallel-construct"))]
+use parley_web::TextTransformer;
 use selectors::matching::{ElementSelectorFlags, QuirksMode};
 use smallvec::SmallVec;
 use std::any::Any;
@@ -332,6 +334,9 @@ pub struct BaseDocument {
     pub(crate) thread_font_contexts: ThreadLocal<RefCell<Box<FontContext>>>,
     /// A Parley layout context
     pub(crate) layout_ctx: parley::LayoutContext<TextBrush>,
+    #[cfg(not(feature = "parallel-construct"))]
+    /// Reusable `text-transform` buffers for building inline layouts
+    pub(crate) text_transformer: TextTransformer,
 
     /// The real (non-anonymous) node which is currently hovered (if any).
     /// This is never a layout-generated (anonymous) node, so it remains valid
@@ -908,6 +913,8 @@ impl BaseDocument {
             #[cfg(feature = "parallel-construct")]
             thread_font_contexts: ThreadLocal::new(),
             layout_ctx: parley::LayoutContext::new(),
+            #[cfg(not(feature = "parallel-construct"))]
+            text_transformer: TextTransformer::default(),
 
             hover_node_id: None,
             drag_target_node_id: None,
@@ -2170,13 +2177,17 @@ impl BaseDocument {
             .map(|node| node.children.clone())
             .unwrap_or_default();
         if let Some(host_node) = self.nodes.get_mut(host) {
-            host_node.set_restyle_hint(style::invalidation::element::restyle_hints::RestyleHint::restyle_subtree());
+            host_node.set_restyle_hint(
+                style::invalidation::element::restyle_hints::RestyleHint::restyle_subtree(),
+            );
             host_node.insert_damage(ALL_DAMAGE);
             host_node.mark_ancestors_dirty();
         }
         for child in shadow_children.into_iter().chain(light_children) {
             if let Some(node) = self.nodes.get_mut(child) {
-                node.set_restyle_hint(style::invalidation::element::restyle_hints::RestyleHint::restyle_subtree());
+                node.set_restyle_hint(
+                    style::invalidation::element::restyle_hints::RestyleHint::restyle_subtree(),
+                );
                 node.insert_damage(ALL_DAMAGE);
                 node.mark_ancestors_dirty();
             }
@@ -2986,13 +2997,13 @@ impl BaseDocument {
                 // captured during stylesheet parsing. Without this, parley
                 // reads the family name from the TTF's own metadata, which
                 // means CSS `font-family: 'Avenir Book'` won't match a font
-                // file that internally identifies as `Avenir 45 Book`.
-                let weight_override = overrides.weight.map(parley::fontique::FontWeight::new);
+                // file that internally identifies as `Avenir 45 Book`. fontique takes one
+                // weight and one style, so a range registers as its lowest.
                 let info_override = parley::fontique::FontInfoOverride {
                     family_name: overrides.family_name.as_deref(),
-                    weight: weight_override,
-                    style: overrides.style,
-                    width: overrides.width,
+                    weight: overrides.descriptors.weight.map(|(min, _)| min),
+                    style: overrides.descriptors.style.map(|(min, _)| min),
+                    width: overrides.descriptors.width.map(|(min, _)| min),
                     ..Default::default()
                 };
 
@@ -4771,19 +4782,22 @@ impl BaseDocument {
             let element_data = node.element_data()?;
             let inline_layout = element_data.inline_layout_data.as_ref()?;
 
-            if *end > inline_layout.text.len() {
+            let Some(text) = inline_layout.text.get(*start..*end) else {
+                continue;
+            };
+            let mut chars = text
+                .char_indices()
+                .filter(|&(i, _)| !inline_layout.is_inline_box_char(start + i))
+                .map(|(_, c)| c)
+                .peekable();
+            if chars.peek().is_none() {
                 continue;
             }
 
             if !result.is_empty() {
                 result.push(' ');
             }
-            let text = &inline_layout.text[*start..*end];
-            result.extend(
-                text.char_indices()
-                    .filter(|&(i, _)| !inline_layout.is_inline_box_char(start + i))
-                    .map(|(_, c)| c),
-            );
+            result.extend(chars);
         }
 
         if result.is_empty() {
@@ -5805,6 +5819,8 @@ mod table_root_tests {
 mod font_face_override_tests {
     use super::*;
     use crate::net::{FontFaceOverrides, Resource, ResourceLoadResponse};
+    use crate::text::FaceDescriptors;
+    use crate::text::parlance::{FontStyle, FontWeight};
 
     /// Regression-pin for the `@font-face` descriptor-honouring fix.
     ///
@@ -5819,7 +5835,7 @@ mod font_face_override_tests {
     /// than go through HTML parsing → `fetch_font_face`, because the
     /// downstream HTML parser lives in `blitz-html` (would be a circular
     /// crate dependency). The mapping from `@font-face` descriptors into
-    /// `FontFaceOverrides` is covered by the unit tests in `net.rs`; this
+    /// `FontFaceOverrides` is covered by the unit tests in `text/fonts.rs`; this
     /// test pins the load-side of the pipeline.
     #[test]
     fn font_face_overrides_alias_family_name() {
@@ -5851,9 +5867,11 @@ mod font_face_override_tests {
                 blitz_traits::net::Bytes::from_static(crate::BULLET_FONT),
                 FontFaceOverrides {
                     family_name: Some(String::from(ALIAS)),
-                    weight: Some(800.0),
-                    style: Some(parley::fontique::FontStyle::Italic),
-                    width: None,
+                    descriptors: FaceDescriptors {
+                        weight: Some((FontWeight::new(800.0), FontWeight::new(800.0))),
+                        style: Some((FontStyle::Italic, FontStyle::Italic)),
+                        width: None,
+                    },
                 },
             )),
         };
@@ -5928,9 +5946,7 @@ mod font_face_source_loop_tests {
                 blitz_traits::net::Bytes::from_static(crate::BULLET_FONT),
                 crate::net::FontFaceOverrides {
                     family_name: Some(String::from(alias)),
-                    weight: None,
-                    style: None,
-                    width: None,
+                    descriptors: crate::text::FaceDescriptors::default(),
                 },
             )),
         });
@@ -5977,9 +5993,7 @@ mod font_face_source_loop_tests {
                 blitz_traits::net::Bytes::from_static(b"not a font at all"),
                 crate::net::FontFaceOverrides {
                     family_name: Some(String::from("X")),
-                    weight: None,
-                    style: None,
-                    width: None,
+                    descriptors: crate::text::FaceDescriptors::default(),
                 },
             )),
         });
@@ -6027,9 +6041,7 @@ mod font_face_source_loop_tests {
                 blitz_traits::net::Bytes::from_static(crate::BULLET_FONT),
                 crate::net::FontFaceOverrides {
                     family_name: Some(String::from("TestFace")),
-                    weight: None,
-                    style: None,
-                    width: None,
+                    descriptors: crate::text::FaceDescriptors::default(),
                 },
             )),
         });
