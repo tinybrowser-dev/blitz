@@ -176,6 +176,9 @@ fn write_node(out: &mut String, doc: &blitz_dom::BaseDocument, node: &Node, dept
         NodeData::Fragment { .. } => {
             writeln!(out, "#fragment{geometry}").unwrap();
         }
+        NodeData::ShadowRoot { .. } => {
+            writeln!(out, "#shadow-root{geometry}").unwrap();
+        }
         NodeData::Element(data) => {
             write!(out, "<{}", data.name.local).unwrap();
             if let Some(id) = node.attr(blitz_dom::local_name!("id")) {
