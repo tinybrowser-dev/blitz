@@ -849,7 +849,7 @@ impl BaseDocument {
         let quirks_locked = config.quirks_mode.is_some();
         let stylist = Stylist::new(device, quirks_mode);
         let snapshots = SnapshotMap::new();
-        let nodes = Box::new(NodeTree::new());
+        let mut nodes = Box::new(NodeTree::new());
         nodes.set_quirks_mode(quirks_mode);
         if quirks_locked {
             nodes.lock_quirks_mode();

@@ -1,6 +1,5 @@
 //! Versioned storage for the nodes of the DOM tree.
 
-use std::cell::{Cell, RefCell};
 #[cfg(any(target_pointer_width = "32", test))]
 use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
@@ -89,14 +88,14 @@ pub struct NodeTree {
     /// The document's quirks mode. Nodes read it through their tree pointer
     /// during style matching
     /// (<https://drafts.csswg.org/css-cascade/#cascading-origins>).
-    quirks_mode: Cell<QuirksMode>,
+    quirks_mode: QuirksMode,
     /// Set when the caller supplied a mode. The parser must not replace it.
-    quirks_locked: Cell<bool>,
+    quirks_locked: bool,
     /// The document's base URL. Nodes read it through their tree pointer when
     /// they synthesize a presentational hint that carries a URL, such as the
     /// `background` content attribute
     /// (<https://html.spec.whatwg.org/multipage/rendering.html#the-background-attribute>).
-    base_url: RefCell<Option<ServoArc<Url>>>,
+    base_url: Option<ServoArc<Url>>,
 }
 
 impl NodeTree {
@@ -107,36 +106,36 @@ impl NodeTree {
             stylo_tokens: StyloTokens::default(),
             geometry_generation: AtomicU64::new(1),
             viewport_scroll: crate::Point::ZERO,
-            quirks_mode: Cell::new(QuirksMode::NoQuirks),
-            quirks_locked: Cell::new(false),
-            base_url: RefCell::new(None),
+            quirks_mode: QuirksMode::NoQuirks,
+            quirks_locked: false,
+            base_url: None,
         }
     }
 
     pub fn quirks_mode(&self) -> QuirksMode {
-        self.quirks_mode.get()
+        self.quirks_mode
     }
 
     /// Resolves `raw` against the document's base URL, returning `None` when
     /// no base URL is known yet or the reference does not resolve.
     pub fn resolve_relative(&self, raw: &str) -> Option<Url> {
-        self.base_url.borrow().as_ref()?.join(raw).ok()
+        self.base_url.as_ref()?.join(raw).ok()
     }
 
-    pub(crate) fn set_base_url(&self, url: ServoArc<Url>) {
-        *self.base_url.borrow_mut() = Some(url);
+    pub(crate) fn set_base_url(&mut self, url: ServoArc<Url>) {
+        self.base_url = Some(url);
     }
 
-    pub(crate) fn set_quirks_mode(&self, mode: QuirksMode) {
-        self.quirks_mode.set(mode);
+    pub(crate) fn set_quirks_mode(&mut self, mode: QuirksMode) {
+        self.quirks_mode = mode;
     }
 
     pub(crate) fn quirks_locked(&self) -> bool {
-        self.quirks_locked.get()
+        self.quirks_locked
     }
 
-    pub(crate) fn lock_quirks_mode(&self) {
-        self.quirks_locked.set(true);
+    pub(crate) fn lock_quirks_mode(&mut self) {
+        self.quirks_locked = true;
     }
 
     pub fn viewport_scroll(&self) -> crate::Point<f64> {
