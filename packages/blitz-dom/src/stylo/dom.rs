@@ -461,16 +461,13 @@ impl selectors::Element for BlitzNode<'_> {
             .is_some_and(|attr| attr.split_ascii_whitespace().any(|token| token == target))
     }
 
+    // https://drafts.csswg.org/selectors-4/#the-empty-pseudo
     fn is_empty(&self) -> bool {
-        // Comments, processing instructions, and other non-content nodes do
-        // not affect emptiness; only elements and content nodes with data of a
-        // non-zero length do
-        // (<https://drafts.csswg.org/selectors-4/#the-empty-pseudo>).
-        self.dom_children().all(|child| match &child.data {
-            NodeData::Element(_) | NodeData::AnonymousBlock(_) => false,
-            NodeData::Text(text) => text.content.is_empty(),
-            NodeData::CDataSection { contents } => contents.is_empty(),
-            _ => true,
+        !self.dom_children().any(|child| match &child.data {
+            NodeData::Element(_) | NodeData::AnonymousBlock(_) => true,
+            NodeData::Text(text) => !text.content.is_empty(),
+            NodeData::CDataSection { contents } => !contents.is_empty(),
+            _ => false,
         })
     }
 

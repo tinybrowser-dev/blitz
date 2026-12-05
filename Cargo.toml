@@ -32,7 +32,7 @@ exclude = ["sites"]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.0-beta.5"
+version = "0.3.0-beta.6"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dioxuslabs/blitz"
 categories = ["gui"]
@@ -41,16 +41,16 @@ rust-version = "1.91.0"
 
 [workspace.dependencies]
 # Blitz dependencies(in-repo)
-blitz = { version = "=0.3.0-beta.5", path = "./packages/blitz" }
-blitz-dom = { version = "=0.3.0-beta.5", path = "./packages/blitz-dom", default-features = false }
-blitz-html = { version = "=0.3.0-beta.5", path = "./packages/blitz-html", default-features = false }
-blitz-net = { version = "=0.3.0-beta.5", path = "./packages/blitz-net", default-features = false }
-blitz-paint = { version = "=0.3.0-beta.5", path = "./packages/blitz-paint", default-features = false }
-blitz-vibey-script = { version = "=0.3.0-beta.5", path = "./packages/blitz-vibey-script", default-features = false }
-blitz-shell = { version = "=0.3.0-beta.5", path = "./packages/blitz-shell", default-features = false }
-blitz-vibey-cdp-server = { version = "=0.3.0-beta.5", path = "./packages/blitz-vibey-cdp-server", default-features = false }
-blitz-traits = { version = "=0.3.0-beta.5", path = "./packages/blitz-traits", default-features = false }
-stylo_taffy = { version = "=0.3.0-beta.5", path = "./packages/stylo_taffy", default-features = false }
+blitz = { version = "=0.3.0-beta.6", path = "./packages/blitz" }
+blitz-dom = { version = "=0.3.0-beta.6", path = "./packages/blitz-dom", default-features = false }
+blitz-html = { version = "=0.3.0-beta.6", path = "./packages/blitz-html", default-features = false }
+blitz-net = { version = "=0.3.0-beta.6", path = "./packages/blitz-net", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.6", path = "./packages/blitz-paint", default-features = false }
+blitz-vibey-script = { version = "=0.3.0-beta.6", path = "./packages/blitz-vibey-script", default-features = false }
+blitz-shell = { version = "=0.3.0-beta.6", path = "./packages/blitz-shell", default-features = false }
+blitz-vibey-cdp-server = { version = "=0.3.0-beta.6", path = "./packages/blitz-vibey-cdp-server", default-features = false }
+blitz-traits = { version = "=0.3.0-beta.6", path = "./packages/blitz-traits", default-features = false }
+stylo_taffy = { version = "=0.3.0-beta.6", path = "./packages/stylo_taffy", default-features = false }
 dioxus-native = { version = "0.7.0", path = "./packages/dioxus-native", default-features = false }
 dioxus-native-dom = { version = "0.7.0", path = "./packages/dioxus-native-dom", default-features = false }
 debug_timer = { version = "0.1.2", path = "./packages/debug_timer" }
@@ -80,26 +80,26 @@ smallvec = "1"
 thin-vec = "0.2"
 
 # DioxusLabs dependencies
-dioxus = { version = "0.8.0-alpha.3" }
-dioxus-core = { version = "0.8.0-alpha.3" }
-dioxus-html = { version = "0.8.0-alpha.3" }
-dioxus-hooks = { version = "0.8.0-alpha.3" }
-dioxus-signals = { version = "0.8.0-alpha.3" }
-dioxus-stores = { version = "0.8.0-alpha.3" }
-dioxus-asset-resolver = { version = "0.8.0-alpha.3" }
-manganis = { version = "0.8.0-alpha.3" }
-dioxus-document = { version = "0.8.0-alpha.3" }
-dioxus-history = { version = "0.8.0-alpha.3" }
+dioxus-core = { version = "0.8.0-alpha.4" }
+dioxus-vdom = { version = "0.8.0-alpha.4" }
+dioxus-html = { version = "0.8.0-alpha.4" }
+dioxus-hooks = { version = "0.8.0-alpha.4" }
+dioxus-signals = { version = "0.8.0-alpha.4" }
+dioxus-stores = { version = "0.8.0-alpha.4" }
+dioxus-asset-resolver = { version = "0.8.0-alpha.4" }
+manganis = { version = "0.8.0-alpha.4" }
+dioxus-document = { version = "0.8.0-alpha.4" }
+dioxus-history = { version = "0.8.0-alpha.4" }
 
 # Dioxus hot reload
-dioxus-devtools = { version = "0.8.0-alpha.3" }
-dioxus-cli-config = { version = "0.8.0-alpha.3" }
+dioxus-devtools = { version = "0.8.0-alpha.4" }
+dioxus-cli-config = { version = "0.8.0-alpha.4" }
 
 # Dioxus Prelude
-dioxus-core-macro = { version = "0.8.0-alpha.3" }
+dioxus-vdom-macro = { version = "0.8.0-alpha.4" }
 
 # Taffy + Parley + Fontations
-taffy = { version = "0.16.0", default-features = false, features = [
+taffy = { version = "0.16.1", default-features = false, features = [
     "std",
     "flexbox",
     "flexbox_balance",
@@ -135,7 +135,6 @@ usvg = "0.50.0"
 svgtypes = "0.16.2" # Should match usvg's version
 
 # Windowing & Input
-raw-window-handle = "0.6.0"
 winit = { version = "=0.31.0-beta.4" }
 accesskit = "0.25"
 rfd = { version = "0.17.1", default-features = false }
@@ -181,13 +180,11 @@ boa_runtime = "0.22"
 boa_gc = "0.22"
 
 # Other dependencies
-rustc-hash = "2.1.2"
 bytes = "1.7.1"
 slotmap = "1.0.7"
 tracing = "0.1.40"
 tracing-subscriber = "0.3"
 futures-util = "0.3.30"
-futures-intrusive = "0.5.0"
 pollster = "0.4"
 smol_str = "0.3"
 bitflags = "2.8.0"
@@ -275,7 +272,6 @@ blitz-shell = { workspace = true }
 blitz-net = { workspace = true }
 blitz-vibey-script = { workspace = true }
 blitz = { workspace = true, features = ["net"] }
-dioxus = { workspace = true }
 dioxus-native = { workspace = true, features = [
     "vello-gpu",
     "floats",
@@ -337,3 +333,4 @@ xml5ever = { path = "../html5ever/xml5ever" }
 # [patch."https://github.com/linebender/parley"]
 # parley = { path = "../parley/parley" }
 # fontique = { path = "../parley/fontique" }
+
