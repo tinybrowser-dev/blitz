@@ -78,9 +78,13 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
             Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => {
                 protos.element.clone()
             }
-            Some(NodeData::Text(_)) | Some(NodeData::Comment { .. }) => {
-                protos.character_data.clone()
-            }
+            Some(NodeData::Text(_))
+            | Some(NodeData::Comment { .. })
+            | Some(NodeData::ProcessingInstruction { .. })
+            | Some(NodeData::CDataSection { .. }) => protos.character_data.clone(),
+            Some(NodeData::Doctype { .. })
+            | Some(NodeData::Fragment { .. })
+            | Some(NodeData::ShadowRoot { .. }) => protos.node.clone(),
             None => protos.node.clone(),
         };
         let is_body = matches!(

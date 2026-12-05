@@ -90,7 +90,11 @@ fn node_type(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         Some(NodeData::Element(_)) if is_fragment(&doc, node_id) => 11,
         Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => 1,
         Some(NodeData::Text(_)) => 3,
+        Some(NodeData::CDataSection { .. }) => 4,
+        Some(NodeData::ProcessingInstruction { .. }) => 7,
         Some(NodeData::Comment { .. }) => 8,
+        Some(NodeData::Doctype { .. }) => 10,
+        Some(NodeData::Fragment { .. }) | Some(NodeData::ShadowRoot { .. }) => 11,
         None => 0,
     };
     Ok(JsValue::from(node_type))
@@ -108,7 +112,13 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
             data.name.local.to_uppercase()
         }
         Some(NodeData::Text(_)) => "#text".to_string(),
+        Some(NodeData::CDataSection { .. }) => "#cdata-section".to_string(),
+        Some(NodeData::ProcessingInstruction { target, .. }) => target.clone(),
         Some(NodeData::Comment { .. }) => "#comment".to_string(),
+        Some(NodeData::Doctype { name, .. }) => name.clone(),
+        Some(NodeData::Fragment { .. }) | Some(NodeData::ShadowRoot { .. }) => {
+            "#document-fragment".to_string()
+        }
         None => String::new(),
     };
     Ok(js_str(&name))
@@ -265,6 +275,8 @@ fn node_value(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<
     let doc = ctx.doc.borrow();
     match doc.get_node(node_id).map(|node| &node.data) {
         Some(NodeData::Text(data)) => Ok(js_str(&data.content)),
+        Some(NodeData::CDataSection { contents }) => Ok(js_str(contents)),
+        Some(NodeData::ProcessingInstruction { contents, .. }) => Ok(js_str(contents)),
         Some(NodeData::Comment { .. }) => Ok(js_str("")),
         _ => Ok(JsValue::null()),
     }

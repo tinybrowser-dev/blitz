@@ -11,8 +11,12 @@ use crate::session::cdp_node_id;
 
 const ELEMENT_NODE: u32 = 1;
 const TEXT_NODE: u32 = 3;
+const CDATA_SECTION_NODE: u32 = 4;
+const PROCESSING_INSTRUCTION_NODE: u32 = 7;
 const COMMENT_NODE: u32 = 8;
 const DOCUMENT_NODE: u32 = 9;
+const DOCUMENT_TYPE_NODE: u32 = 10;
+const DOCUMENT_FRAGMENT_NODE: u32 = 11;
 
 /// The DOM children of a node (excluding anonymous boxes, which live in
 /// the layout tree rather than the DOM tree, and whitespace-only text
@@ -46,6 +50,24 @@ pub(crate) fn node_json(
         }
         NodeData::Text(_) => (TEXT_NODE, "#text".to_string(), node.text_content()),
         NodeData::Comment { contents } => (COMMENT_NODE, "#comment".to_string(), contents.clone()),
+        NodeData::Doctype { name, .. } => (DOCUMENT_TYPE_NODE, name.clone(), String::new()),
+        NodeData::ProcessingInstruction {
+            target, contents, ..
+        } => (
+            PROCESSING_INSTRUCTION_NODE,
+            target.clone(),
+            contents.clone(),
+        ),
+        NodeData::CDataSection { contents } => (
+            CDATA_SECTION_NODE,
+            "#cdata-section".to_string(),
+            contents.clone(),
+        ),
+        NodeData::Fragment { .. } | NodeData::ShadowRoot { .. } => (
+            DOCUMENT_FRAGMENT_NODE,
+            "#document-fragment".to_string(),
+            String::new(),
+        ),
     };
 
     let local_name = match &node.data {
@@ -232,6 +254,30 @@ fn serialize_node(doc: &BaseDocument, node: &Node, out: &mut String) {
             out.push_str("<!--");
             out.push_str(contents);
             out.push_str("-->");
+        }
+        NodeData::Doctype { name, .. } => {
+            out.push_str("<!DOCTYPE ");
+            out.push_str(name);
+            out.push('>');
+        }
+        NodeData::ProcessingInstruction {
+            target, contents, ..
+        } => {
+            out.push_str("<?");
+            out.push_str(target);
+            out.push(' ');
+            out.push_str(contents);
+            out.push('>');
+        }
+        NodeData::CDataSection { contents } => {
+            out.push_str("<![CDATA[");
+            out.push_str(contents);
+            out.push_str("]]>");
+        }
+        NodeData::Fragment { .. } | NodeData::ShadowRoot { .. } => {
+            for child in dom_children(doc, node) {
+                serialize_node(doc, child, out);
+            }
         }
     }
 }
