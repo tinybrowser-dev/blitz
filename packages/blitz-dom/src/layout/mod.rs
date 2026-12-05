@@ -631,6 +631,7 @@ impl LayoutPassState<'_> {
                     };
                     let grid = compute_grid_layout(&mut table_wrapper, node_id, inputs);
                     let context = table_wrapper.ctx;
+                    let initial_grid_size = grid.size;
                     // With captions the element's box is the wrapper box around
                     // the captions and the grid, so the parent reserves that
                     // box; the grid is laid out again inside it.
@@ -645,6 +646,14 @@ impl LayoutPassState<'_> {
                             &grid,
                         )
                     };
+
+                    // Rows and row groups are laid out after the grid's last pass, which
+                    // is inside the wrapper box when the table has captions.
+                    let grid_size = context
+                        .grid_layout
+                        .borrow()
+                        .map_or(initial_grid_size, |layout| layout.size);
+                    table::layout_row_boxes(self, &context, grid_size, inputs.parent_size.width);
 
                     // Absolutely positioned children take no part in the table grid. Their
                     // static position is the top-left of the grid's content box.
