@@ -301,9 +301,9 @@ wgpu_context = { workspace = true }
 # blitz-dom validates the XML name and processing-instruction grammar that
 # lives in the html5ever fork's xml5ever; embedders patch the same crate, and
 # both submodules sit next to each other in third_party.
+[patch.crates-io]
 xml5ever = { path = "../html5ever/xml5ever" }
 
-# [patch.crates-io]
 # anyrender = { path = "../anyrender/crates/anyrender" }
 # anyrender_skia = { path = "../anyrender/crates/anyrender_skia" }
 # anyrender_vello = { path = "../anyrender/crates/anyrender_vello" }
