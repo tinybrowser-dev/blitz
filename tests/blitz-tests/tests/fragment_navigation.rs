@@ -31,13 +31,14 @@ fn layout_doc(html: &str) -> HtmlDocument {
     doc
 }
 
-/// Drive `resolve` repeatedly (advancing the wall-clock-based scroll animation)
-/// until the document reports it is no longer animating, or a timeout elapses.
+/// Drive `resolve` repeatedly (sampling the animation timeline the smooth
+/// scroll runs on) until the document reports it is no longer animating, or a
+/// timeout elapses.
 fn drive_until_settled(doc: &mut HtmlDocument) {
     let start = Instant::now();
     while doc.is_animating() {
         std::thread::sleep(Duration::from_millis(8));
-        doc.resolve(0.0);
+        doc.resolve(start.elapsed().as_secs_f64());
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "scroll animation did not settle within 5s"
@@ -340,12 +341,13 @@ fn smooth_scroll_does_not_reverse_after_viewport_resize() {
             </div>"#,
         );
         let scroller = doc.query_selector("#scroller").unwrap().unwrap();
+        let clock = Instant::now();
         let preparation = Instant::now();
         let before = loop {
             doc.scroll_to(scroller, 0.0, 0.0, ScrollBehavior::Instant);
             doc.scroll_to(scroller, 0.0, 900.0, ScrollBehavior::Smooth);
             std::thread::sleep(Duration::from_millis(180));
-            doc.resolve(0.0);
+            doc.resolve(clock.elapsed().as_secs_f64());
             let offset = doc.get_node(scroller).unwrap().scroll_offset().y;
             if offset > 450.0 && offset < 900.0 {
                 break offset;
@@ -358,13 +360,13 @@ fn smooth_scroll_does_not_reverse_after_viewport_resize() {
         assert!(before > 450.0 && before < 900.0, "offset: {before}");
 
         doc.set_viewport(Viewport::new(800, viewport_height, 1.0, ColorScheme::Light));
-        doc.resolve(0.0);
+        doc.resolve(clock.elapsed().as_secs_f64());
         let mut previous = doc.get_node(scroller).unwrap().scroll_offset().y;
         assert!(previous >= before.min(expected_max));
         let start = Instant::now();
         while doc.is_animating() {
             std::thread::sleep(Duration::from_millis(8));
-            doc.resolve(0.0);
+            doc.resolve(clock.elapsed().as_secs_f64());
             let current = doc.get_node(scroller).unwrap().scroll_offset().y;
             assert!(
                 current >= previous,
