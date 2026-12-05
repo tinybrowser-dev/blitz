@@ -2015,10 +2015,14 @@ impl Node {
                 let scale = layout.scale();
                 let y = y - ild.block_offset;
 
+                #[cfg(feature = "writing-mode")]
+                let is_vertical = self.layout_data().writing_mode.swaps_axes();
+                #[cfg(not(feature = "writing-mode"))]
+                let is_vertical = false;
                 let scaled_y = y * scale;
                 // https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
                 if !clips_point
-                    && (0.0..=layout.height()).contains(&scaled_y)
+                    && (is_vertical || (0.0..=layout.height()).contains(&scaled_y))
                     && let Some((cluster, _side)) =
                         Cluster::from_point_exact(layout, x * scale, scaled_y)
                 {
