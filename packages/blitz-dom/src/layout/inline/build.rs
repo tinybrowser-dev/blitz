@@ -304,7 +304,7 @@ pub(crate) fn build_inline_layout_into(
                             collapser.push_line_break(builder, parent_span.index, node_id);
                             text_transformer.word_break(collapser.text().len());
                         } else if node.before().is_some()
-                            || !node.children.is_empty()
+                            || !node.flat_children().is_empty()
                             || node.after().is_some()
                         {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
