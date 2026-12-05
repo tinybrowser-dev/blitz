@@ -72,7 +72,10 @@ cssparser = { version = "0.38.0" }
 # HTML5ever dependencies
 markup5ever = "0.40.0" # needs to match stylo web_atoms version
 html5ever = "0.40.1"   # needs to match stylo web_atoms version
-xml5ever = "0.40.0"    # needs to match stylo web_atoms version
+# The sibling fork adds `XmlTreeSink` (CDATA sections); a path dependency keeps
+# it out of crates.io consumers such as wpt_manifest, which build against the
+# released API.
+xml5ever = { path = "../html5ever/xml5ever" }
 
 # Other Servo dependencies
 euclid = "0.22"
@@ -302,12 +305,6 @@ vello_cpu = "0.4"
 vello_gpu = "0.4"
 wgpu = { workspace = true }
 wgpu_context = { workspace = true }
-
-# blitz-dom validates the XML name and processing-instruction grammar that
-# lives in the html5ever fork's xml5ever; embedders patch the same crate, and
-# both submodules sit next to each other in third_party.
-[patch.crates-io]
-xml5ever = { path = "../html5ever/xml5ever" }
 
 # anyrender = { path = "../anyrender/crates/anyrender" }
 # anyrender_skia = { path = "../anyrender/crates/anyrender_skia" }
