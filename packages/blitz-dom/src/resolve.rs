@@ -41,6 +41,11 @@ impl BaseDocument {
         if self.root_node().first_element_child().is_none() {
             #[cfg(feature = "tracing")]
             tracing::warn!("No DOM - not resolving");
+            // A resolve consumes the invalidation it was scheduled for. There
+            // is no tree to resolve here, so keeping the flag set would promise
+            // work this resolve can never do, and a demand-driven frame loop
+            // that keys a rendering opportunity off it would never idle.
+            self.has_changes = false;
             return;
         }
 
