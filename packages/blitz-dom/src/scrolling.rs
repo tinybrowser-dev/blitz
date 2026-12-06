@@ -594,6 +594,12 @@ impl BaseDocument {
         }
     }
 
+    /// Whether the next scroll steps have an event to fire
+    /// (<https://drafts.csswg.org/cssom-view/#run-the-scroll-steps>).
+    pub fn has_pending_scroll_events(&self) -> bool {
+        !self.pending_scrolls.is_empty() || !self.pending_scrollends.is_empty()
+    }
+
     /// Take the pending scroll events and empty the list: every `scroll`
     /// entry in the order the boxes moved, then every `scrollend` entry
     /// (<https://drafts.csswg.org/cssom-view/#run-the-scroll-steps>).
