@@ -81,6 +81,33 @@ fn replaced_box_with_layout_internal_display_is_inline() {
     assert_eq!(width("#input"), 50.0);
 }
 
+// https://html.spec.whatwg.org/multipage/rendering.html#button-layout
+#[test]
+fn button_with_layout_internal_display_is_a_flow_root() {
+    let harness = Harness::from_html(
+        r#"<html><body style="margin:0">
+            <div style="width:400px">
+                <button id="button" style="display:table-row; margin:0; padding:0; border:0; height:20px">x</button><span id="after-button">a</span>
+                <input id="input" type="button" value="x" style="display:table-row; margin:0; padding:0; border:0; height:20px"><span id="after-input">a</span>
+            </div>
+        </body></html>"#,
+    );
+    let base = harness.base();
+    let rect = |selector: &str| {
+        base.get_client_bounding_rect(harness.node(selector))
+            .unwrap_or_else(|| panic!("{selector} has no rect"))
+    };
+
+    // A flow root is block-level, so the following inline content starts below it
+    // instead of sharing its line.
+    let shares_line = |button: &str, after: &str| {
+        let button = rect(button);
+        rect(after).y < button.y + button.height
+    };
+    assert!(!shares_line("#button", "#after-button"));
+    assert!(!shares_line("#input", "#after-input"));
+}
+
 // https://drafts.csswg.org/css-tables-3/#table-row
 #[test]
 fn table_rows_and_row_groups_have_boxes() {

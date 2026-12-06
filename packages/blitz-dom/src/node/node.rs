@@ -525,24 +525,23 @@ impl Node {
         }
     }
 
-    /// The `display` the node is laid out with. A replaced box whose computed
-    /// value is layout-internal is laid out as inline
-    /// (<https://drafts.csswg.org/css-display/#layout-specific-display>), and a
-    /// button input as a flow root
-    /// (<https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-button>).
+    /// The `display` the node is laid out with. Buttons follow button layout
+    /// (<https://html.spec.whatwg.org/multipage/rendering.html#button-layout>),
+    /// so a button input acts as an inline-block or flow root. Any other
+    /// replaced box whose computed value is layout-internal is laid out as
+    /// inline (<https://drafts.csswg.org/css-display/#layout-specific-display>).
     /// Neither changes the computed value.
     pub fn display_style(&self) -> Option<StyloDisplay> {
         let display = self.primary_styles().as_ref()?.clone_display();
         let Some(element) = self.element_data() else {
             return Some(display);
         };
-        let display = if crate::layout::replaced::is_replaced_box(&element.name.local) {
-            crate::layout::replaced::replaced_used_display(display)
-        } else {
-            display
-        };
         Some(if element.is_button_input() {
             stylo_taffy::convert::button_input_display(display)
+        } else if !element.is_button()
+            && crate::layout::replaced::is_replaced_box(&element.name.local)
+        {
+            crate::layout::replaced::replaced_used_display(display)
         } else {
             display
         })
