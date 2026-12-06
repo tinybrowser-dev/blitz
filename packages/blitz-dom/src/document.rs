@@ -2503,6 +2503,12 @@ impl BaseDocument {
         !self.pending_critical_resources.is_empty()
     }
 
+    /// Whether an image request started by this Document is still waiting for
+    /// its response, so a paint taken now would omit it.
+    pub fn has_pending_images(&self) -> bool {
+        !self.pending_images.is_empty()
+    }
+
     /// Drains the parse errors reported since the last drain, in report
     /// order. XML consumers call this after parsing: a non-empty result
     /// means the input was not well-formed.
