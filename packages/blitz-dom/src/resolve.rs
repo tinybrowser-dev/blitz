@@ -46,6 +46,9 @@ impl BaseDocument {
             // work this resolve can never do, and a demand-driven frame loop
             // that keys a rendering opportunity off it would never idle.
             self.has_changes = false;
+            self.scroll_animations.clear();
+            self.animations.sets.write().clear();
+            self.has_active_animations = false;
             return;
         }
 
