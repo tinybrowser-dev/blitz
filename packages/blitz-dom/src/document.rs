@@ -540,7 +540,7 @@ pub struct BaseDocument {
 
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
-    pub(crate) pending_critical_resources: HashSet<usize>,
+    pub(crate) pending_critical_resources: HashMap<usize, NodeId>,
 
     /// Parse errors reported by the XML sink since the last drain, in
     /// report order. Only XML pushes here (HTML fragment parses share a live
@@ -949,7 +949,7 @@ impl BaseDocument {
             image_request_generation: 0,
             pending_style_image_nodes: Vec::new(),
             image_referrers: HashMap::new(),
-            pending_critical_resources: HashSet::new(),
+            pending_critical_resources: HashMap::new(),
             parse_errors: Vec::new(),
             controls_to_form: HashMap::new(),
             pi_stylesheet_requests: HashMap::new(),
@@ -1992,7 +1992,8 @@ impl BaseDocument {
             },
         );
         if critical && !self.net_provider.is_noop() {
-            self.pending_critical_resources.insert(handler.request_id());
+            self.pending_critical_resources
+                .insert(handler.request_id(), owner);
         }
         let request_id = handler.request_id();
         let mut request = self
@@ -2503,6 +2504,12 @@ impl BaseDocument {
         !self.pending_critical_resources.is_empty()
     }
 
+    /// The elements whose "critical" resource requests are still in flight, so
+    /// the embedder can decide which of them block rendering.
+    pub fn pending_critical_resource_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.pending_critical_resources.values().copied()
+    }
+
     /// Whether an image request started by this Document is still waiting for
     /// its response, so a paint taken now would omit it.
     pub fn has_pending_images(&self) -> bool {
@@ -2873,7 +2880,8 @@ impl BaseDocument {
     }
 
     pub fn load_resource(&mut self, res: ResourceLoadResponse) {
-        self.pending_critical_resources.remove(&res.request_id);
+        self.pending_critical_resources
+            .remove(&res.request_id);
 
         let resource = match res.result {
             Ok(resource) => resource,
