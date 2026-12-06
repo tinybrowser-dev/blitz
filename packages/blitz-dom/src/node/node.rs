@@ -2160,23 +2160,58 @@ impl Node {
 
     /// Whether this node can act as an [`offset_parent`](Self::offset_parent)
     /// (<https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetparent>): a
-    /// positioned element, the body element, or, for an element whose own
-    /// `position` is static, a `td`, `th`, or `table` ancestor.
+    /// containing block for absolutely-positioned descendants, the body
+    /// element, or, for an element whose own `position` is static, a `td`,
+    /// `th`, or `table` ancestor.
     ///
     /// `static_element` is the queried element's computed `position`, which the
-    /// last rule depends on.
-    pub(crate) fn is_offset_parent(&self, static_element: bool) -> bool {
-        let Some(styles) = self.primary_styles() else {
-            return false;
-        };
-        if styles.get_box().position != Position::Static {
-            return true;
+    /// last rule depends on. `in_fixed_containing_block` restricts the answer
+    /// to ancestors that establish a containing block for `position: fixed`.
+    pub(crate) fn is_offset_parent(
+        &self,
+        static_element: bool,
+        in_fixed_containing_block: bool,
+    ) -> bool {
+        let claims = self.containing_block_claims();
+        if in_fixed_containing_block {
+            return claims.fixed;
         }
-        self.data.is_element_with_tag_name(&local_name!("body"))
+        claims.absolute
+            || self.is_html_body()
             || (static_element
                 && (self.data.is_element_with_tag_name(&local_name!("td"))
                     || self.data.is_element_with_tag_name(&local_name!("th"))
                     || self.data.is_element_with_tag_name(&local_name!("table"))))
+    }
+
+    /// Which out-of-flow descendants this node's computed style contains.
+    ///
+    /// Transforms and containment do not apply to non-atomic inline boxes, so
+    /// those use [`stylo_taffy::convert::inline_containing_block_claims`]
+    /// (<https://drafts.csswg.org/css-transforms-1/#transformable-element>).
+    fn containing_block_claims(&self) -> taffy::ContainingBlockClaims {
+        let Some(styles) = self.primary_styles() else {
+            return taffy::ContainingBlockClaims {
+                absolute: false,
+                fixed: false,
+            };
+        };
+        if self.is_non_atomic_inline() {
+            stylo_taffy::convert::inline_containing_block_claims(&styles)
+        } else {
+            stylo_taffy::convert::containing_block_claims(&styles)
+        }
+    }
+
+    /// The ancestors of this node in the flat tree, nearest first.
+    ///
+    /// `offsetParent` walks flat-tree ancestors rather than DOM or layout
+    /// ancestors, so it crosses shadow-root and slot boundaries
+    /// (<https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetparent>).
+    fn flat_ancestors(&self) -> impl Iterator<Item = &Node> + '_ {
+        std::iter::successors(self.flat_parent().map(|id| self.with(id)), |node| {
+            node.flat_parent().map(|id| node.with(id))
+        })
     }
 
     /// Whether this node's computed `position` is `static`. A `td`, `th`, or
@@ -2191,23 +2226,34 @@ impl Node {
     /// `offsetParent`, `offsetLeft`/`offsetTop` are measured from the initial containing
     /// block origin rather than from the `body`'s padding edge.
     pub(crate) fn is_static_body(&self) -> bool {
-        self.data.is_element_with_tag_name(&local_name!("body"))
+        self.is_html_body()
             && self
                 .primary_styles()
                 .is_some_and(|styles| styles.get_box().position == Position::Static)
     }
 
-    /// The nearest layout ancestor that is an offset parent, as in CSSOM View's
-    /// `offsetParent`.
+    fn is_html_body(&self) -> bool {
+        self.data.is_element_with_tag_name(&local_name!("body"))
+    }
+
+    /// The nearest ancestor that is an offset parent, as in CSSOM View's
+    /// `offsetParent`
+    /// (<https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsetparent>).
     pub fn offset_parent(&self) -> Option<&Node> {
-        let mut node = self;
-        let static_element = self.is_statically_positioned();
-        loop {
-            node = self.with(node.containing_block()?);
-            if node.is_offset_parent(static_element) {
-                return Some(node);
-            }
+        if !self.has_boxes() || self.is_root_element() || self.is_html_body() {
+            return None;
         }
+        let position = self.primary_styles()?.get_box().position;
+        let in_fixed_containing_block = position == Position::Fixed
+            && self
+                .flat_ancestors()
+                .any(|ancestor| ancestor.containing_block_claims().fixed);
+        if position == Position::Fixed && !in_fixed_containing_block {
+            return None;
+        }
+        let static_element = position == Position::Static;
+        self.flat_ancestors()
+            .find(|ancestor| ancestor.is_offset_parent(static_element, in_fixed_containing_block))
     }
 
     /// The per-line-box fragment boxes of a non-atomic inline element, in CSS pixels relative
@@ -2354,7 +2400,8 @@ impl Node {
             let Some(inline_root) = self.inline_root_ancestor() else {
                 return crate::util::Point { x, y };
             };
-            if inline_root.is_offset_parent(static_element) && !inline_root.is_static_body() {
+            if inline_root.is_offset_parent(static_element, false) && !inline_root.is_static_body()
+            {
                 let border = self.physical_unrounded_layout(inline_root).border;
                 return crate::util::Point {
                     x: x - border.left,
@@ -2376,7 +2423,7 @@ impl Node {
                 break;
             };
             let parent = self.with(parent_id);
-            if parent.is_offset_parent(static_element) && !parent.is_static_body() {
+            if parent.is_offset_parent(static_element, false) && !parent.is_static_body() {
                 let border = self.physical_unrounded_layout(parent).border;
                 let (mut border_x, mut border_y) = (border.left, border.top);
                 // A table with captions is the wrapper box, whose content starts
@@ -2558,15 +2605,27 @@ impl Node {
     /// Does the node generate any boxes? (e.g. `getClientRects()` returns an empty
     /// list for boxless nodes, such as `display: none`, `display: contents`, or
     /// detached elements)
+    ///
+    /// A descendant of a `display: none` subtree has no computed style of its
+    /// own, so the first ancestor that does decides whether any box exists.
     pub fn has_boxes(&self) -> bool {
-        self.flags.is_in_document()
-            && !self.display_style().is_some_and(|display| {
-                matches!(
+        if !self.flags.is_in_document() {
+            return false;
+        }
+        let mut node = self;
+        loop {
+            if let Some(display) = node.display_style() {
+                return !matches!(
                     display.inside(),
                     style::values::specified::box_::DisplayInside::None
                         | style::values::specified::box_::DisplayInside::Contents
-                )
-            })
+                );
+            }
+            let Some(parent) = node.flat_parent() else {
+                return false;
+            };
+            node = self.with(parent);
+        }
     }
 
     /// Creates a synthetic click event

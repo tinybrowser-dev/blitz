@@ -335,7 +335,7 @@ impl BaseDocument {
     /// or `option` ancestor, which is why invalidly nested options do not
     /// inherit disabledness
     /// (<https://html.spec.whatwg.org/multipage/form-elements.html#concept-option-disabled>).
-    fn option_disabled(&self, node_id: NodeId) -> bool {
+    pub fn option_disabled(&self, node_id: NodeId) -> bool {
         let Some(element) = self.get_node(node_id).and_then(|node| node.element_data()) else {
             return false;
         };

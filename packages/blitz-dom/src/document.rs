@@ -4528,7 +4528,7 @@ impl BaseDocument {
         let mut y = first.y + scroll.y;
 
         let static_element = node.is_statically_positioned();
-        let offset_parent = if inline_root.is_offset_parent(static_element) {
+        let offset_parent = if inline_root.is_offset_parent(static_element, false) {
             Some(inline_root)
         } else {
             inline_root.offset_parent()
