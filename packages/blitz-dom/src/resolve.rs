@@ -65,6 +65,8 @@ impl BaseDocument {
         // `handle_messages` above must still run so that loaded resources are ingested and
         // this state can clear.
         if self.has_pending_critical_resources() {
+            // https://html.spec.whatwg.org/multipage/dom.html#render-blocked — the embedder stops treating a document as render-blocked after its UA-defined timeout, so consume the invalidation here; a resource arrival sets it again.
+            self.has_changes = false;
             return;
         }
 
