@@ -89,6 +89,14 @@ pub struct PendingAnimationEvent {
 }
 
 impl crate::document::BaseDocument {
+    /// Whether a resolve has reported an animation or transition lifecycle
+    /// change the embedder has not sent yet, so the document still owes a
+    /// rendering opportunity that dispatches it
+    /// (<https://drafts.csswg.org/web-animations-1/#update-animations-and-send-events>).
+    pub fn has_pending_animation_events(&self) -> bool {
+        !self.pending_animation_events.is_empty()
+    }
+
     /// Take the animation and transition events the last resolve observed and
     /// empty the list. An event is reported once, by the resolve whose tick
     /// made the state change
