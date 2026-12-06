@@ -299,6 +299,14 @@ impl BaseDocument {
         let Some(element) = self.get_node(node_id).and_then(|node| node.element_data()) else {
             return false;
         };
+        // Only an HTML element that can be disabled has a disabled state. The
+        // `disabled` attribute on any other element, such as `<div disabled>`,
+        // has no effect, and a non-control inside a disabled `fieldset` is not
+        // itself disabled
+        // (<https://html.spec.whatwg.org/multipage/semantics-other.html#concept-element-disabled>).
+        if !element.can_be_disabled() {
+            return false;
+        }
         let local = &element.name.local;
         if local == &local_name!("fieldset") {
             // A disabled fieldset is one with the attribute, or one inside another
@@ -427,6 +435,10 @@ impl BaseDocument {
             };
             element.element_state.set(ElementState::DISABLED, disabled);
             element.element_state.set(ElementState::ENABLED, !disabled);
+            // Focusability is cached from the disabled state, so it follows the
+            // bit the ancestor walk just computed
+            // (<https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>).
+            element.flush_is_focussable();
             // A disabled control is not mutable, so `:read-write` and
             // `:read-only` follow the bits
             // (<https://html.spec.whatwg.org/multipage/semantics-other.html#selector-read-write>).
@@ -781,4 +793,81 @@ fn encode_text_plain<T: AsRef<str>, U: AsRef<str>>(input: &[(T, U)]) -> String {
         out.push_str("\r\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Attribute, DocumentConfig, qual_name};
+    use blitz_traits::shell::{ColorScheme, Viewport};
+
+    fn attribute(name: markup5ever::QualName, value: &str) -> Attribute {
+        Attribute {
+            name,
+            value: value.to_owned(),
+        }
+    }
+
+    /// `disabled` only has an effect on HTML form controls: a `div` carrying it
+    /// is not disabled, and a `div` inside a disabled `fieldset` is not
+    /// disabled either, while a `button` in that fieldset is
+    /// (<https://html.spec.whatwg.org/multipage/semantics-other.html#concept-element-disabled>).
+    #[test]
+    fn only_html_form_controls_are_actually_disabled() {
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(400, 300, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        let root = doc.root_node().id;
+        let (disabled_div, grouped_div, grouped_button) = {
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let body = mutator.create_element(qual_name!("body", html), vec![]);
+            let disabled_div = mutator.create_element(
+                qual_name!("div", html),
+                vec![
+                    attribute(qual_name!("tabindex"), "0"),
+                    attribute(qual_name!("disabled"), "true"),
+                ],
+            );
+            let fieldset = mutator.create_element(
+                qual_name!("fieldset", html),
+                vec![attribute(qual_name!("disabled"), "")],
+            );
+            let grouped_div = mutator.create_element(
+                qual_name!("div", html),
+                vec![attribute(qual_name!("tabindex"), "0")],
+            );
+            let grouped_button = mutator.create_element(qual_name!("button", html), vec![]);
+            mutator.append_children(fieldset, &[grouped_div, grouped_button]);
+            mutator.append_children(body, &[disabled_div, fieldset]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root, &[html]);
+            (disabled_div, grouped_div, grouped_button)
+        };
+
+        doc.sync_disabled_subtree(root);
+
+        for (name, id) in [
+            ("div[disabled]", disabled_div),
+            ("fieldset div", grouped_div),
+        ] {
+            assert!(
+                !doc.actually_disabled(id),
+                "{name} is not an actually disabled form control"
+            );
+            assert!(
+                doc.get_node(id).unwrap().is_focussable(),
+                "{name} stays focusable"
+            );
+        }
+        assert!(
+            doc.actually_disabled(grouped_button),
+            "a button in a disabled fieldset is disabled"
+        );
+        assert!(
+            !doc.get_node(grouped_button).unwrap().is_focussable(),
+            "a genuinely disabled button is not focusable"
+        );
+    }
 }

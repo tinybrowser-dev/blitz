@@ -600,9 +600,6 @@ impl ElementData {
             transform: None,
             table_root: None,
         };
-        data.flush_is_focussable();
-        data.flush_link_state();
-
         // The control slots start from the attributes: a created element's
         // current value, checkedness, and selectedness are the attribute's
         // (<https://html.spec.whatwg.org/multipage/input.html#concept-fe-value>,
@@ -613,6 +610,8 @@ impl ElementData {
         data.seed_from_attributes();
 
         // The element state needs to be modified if the element can be disabled.
+        // Focusability reads these bits, so they are seeded before it is
+        // computed.
         if data.can_be_disabled() {
             data.element_state
                 .insert(match data.has_attr(local_name!("disabled")) {
@@ -620,6 +619,10 @@ impl ElementData {
                     false => ElementState::ENABLED,
                 });
         }
+
+        data.flush_is_focussable();
+        data.flush_link_state();
+
         // `:required`, `:optional`, `:read-write`, and `:read-only` follow the
         // attributes the element was built with, including the `disabled` bit
         // just set
@@ -692,13 +695,16 @@ impl ElementData {
     }
 
     pub fn can_be_disabled(&self) -> bool {
-        // The elements that `:disabled` and `:enabled` can match
+        // The elements that `:disabled` and `:enabled` can match: an HTML
+        // element in this list, so an SVG element that happens to share a
+        // local name has no disabled state
         // (<https://html.spec.whatwg.org/multipage/semantics-other.html#selector-disabled>).
         // Form-associated custom elements belong here too once custom elements exist.
-        local_names!(
-            "button", "input", "select", "textarea", "optgroup", "option", "fieldset"
-        )
-        .contains(&self.name.local)
+        self.name.ns == ns!(html)
+            && local_names!(
+                "button", "input", "select", "textarea", "optgroup", "option", "fieldset"
+            )
+            .contains(&self.name.local)
     }
 
     /// Whether this element is a link (an `<a>` or `<area>` element with an `href` attribute)
@@ -1126,7 +1132,11 @@ impl ElementData {
     }
 
     pub fn flush_is_focussable(&mut self) {
-        let disabled: bool = self.attr_parsed(local_name!("disabled")).unwrap_or(false);
+        // The disabled state is the `actually_disabled` answer, not the
+        // presence of the attribute: `disabled` on a `div` is inert markup, and
+        // a control inside a disabled `fieldset` is disabled without one
+        // (<https://html.spec.whatwg.org/multipage/interaction.html#focusable-area>).
+        let disabled = self.element_state.contains(ElementState::DISABLED);
         let tabindex: Option<i32> = self.attr_parsed(local_name!("tabindex"));
         let contains_sub_document: bool = self.sub_doc_data().is_some();
 

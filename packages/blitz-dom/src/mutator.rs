@@ -2875,7 +2875,7 @@ mod test {
     fn mutator_remove_disabled() {
         let mut document = BaseDocument::new(DocumentConfig::default());
         let id = document.create_node(NodeData::Element(Box::new(ElementData::new(
-            qual_name!("button"),
+            qual_name!("button", html),
             vec![Attribute {
                 name: qual_name!("disabled"),
                 value: "".into(),
@@ -2911,7 +2911,7 @@ mod test {
     fn mutator_set_disabled() {
         let mut document = BaseDocument::new(DocumentConfig::default());
         let id = document.create_node(NodeData::Element(Box::new(ElementData::new(
-            qual_name!("button"),
+            qual_name!("button", html),
             vec![],
         ))));
 

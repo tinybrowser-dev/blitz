@@ -36,7 +36,11 @@
     unicode-bidi: isolate;
 }
 
-/* https://html.spec.whatwg.org/multipage/rendering.html#the-inert-attribute */
+/* https://drafts.csswg.org/css-ui-4/#inertness
+ *
+ * The HTML rendering requirements make an element with this attribute inert
+ * (<https://html.spec.whatwg.org/multipage/interaction.html#the-inert-attribute>).
+ */
 [inert] {
     interactivity: inert !important;
 }

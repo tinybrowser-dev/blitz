@@ -2707,7 +2707,7 @@ mod test {
     fn create_node_with_disabled_attr() {
         let mut document = BaseDocument::new(DocumentConfig::default());
         let node = document.create_node(NodeData::Element(Box::new(ElementData::new(
-            qual_name!("button"),
+            qual_name!("button", html),
             vec![Attribute {
                 name: qual_name!("disabled"),
                 value: "".into(),
@@ -2729,7 +2729,7 @@ mod test {
     fn ignore_disabled_attr_content() {
         let mut document = BaseDocument::new(DocumentConfig::default());
         let node = document.create_node(NodeData::Element(Box::new(ElementData::new(
-            qual_name!("button"),
+            qual_name!("button", html),
             vec![Attribute {
                 name: qual_name!("disabled"),
                 value: "false".into(),
@@ -2773,7 +2773,7 @@ mod test {
     fn create_empty_enabled_node() {
         let mut document = BaseDocument::new(DocumentConfig::default());
         let node = document.create_node(NodeData::Element(Box::new(ElementData::new(
-            qual_name!("button"),
+            qual_name!("button", html),
             vec![],
         ))));
         let node = document.get_node(node).unwrap();

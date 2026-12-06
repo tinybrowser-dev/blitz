@@ -3675,8 +3675,9 @@ impl BaseDocument {
     }
 
     /// Focus the nearest inclusive ancestor of `target` that is focussable (including
-    /// `tabindex="-1"` elements), or clear focus if there is none. A disabled element
-    /// ends the search without changing focus.
+    /// `tabindex="-1"` elements), or clear focus if there is none. An actually
+    /// disabled element ends the search without changing focus
+    /// (<https://html.spec.whatwg.org/multipage/semantics-other.html#concept-element-disabled>).
     pub fn focus_nearest_focussable_ancestor(&mut self, target: NodeId) {
         let mut maybe_node_id = Some(target);
         let focus_target = loop {
@@ -3685,7 +3686,7 @@ impl BaseDocument {
             };
             let node = &self.nodes[node_id];
             if let Some(el) = node.element_data() {
-                if el.has_attr(local_name!("disabled")) {
+                if self.actually_disabled(node_id) {
                     return;
                 }
                 if el.is_focussable || el.attr_parsed::<i32>(local_name!("tabindex")).is_some() {
