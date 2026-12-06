@@ -56,6 +56,31 @@ fn col_width_is_the_track_size_in_fixed_table_layout() {
     assert_eq!(width(&harness, "#rest"), 200.0);
 }
 
+// https://drafts.csswg.org/css-display/#layout-specific-display
+#[test]
+fn replaced_box_with_layout_internal_display_is_inline() {
+    let harness = Harness::from_html(
+        r#"<html><body style="margin:0">
+            <div style="display:table; width:400px; border-spacing:0">
+                <div style="display:table-row"><div style="display:table-cell; padding:0">x</div></div>
+                <img id="img" style="display:table-row; width:32px; height:32px">
+                <input id="input" style="display:table-row; width:50px; box-sizing:border-box; border:0; padding:0; margin:0">
+            </div>
+        </body></html>"#,
+    );
+    let base = harness.base();
+    let width = |selector: &str| {
+        base.get_client_bounding_rect(harness.node(selector))
+            .unwrap_or_else(|| panic!("{selector} has no rect"))
+            .width
+    };
+
+    // The replaced box is handled as inline, so it is wrapped in an anonymous cell
+    // instead of becoming a table row that spans the table's columns.
+    assert_eq!(width("#img"), 32.0);
+    assert_eq!(width("#input"), 50.0);
+}
+
 // https://drafts.csswg.org/css-tables-3/#table-row
 #[test]
 fn table_rows_and_row_groups_have_boxes() {

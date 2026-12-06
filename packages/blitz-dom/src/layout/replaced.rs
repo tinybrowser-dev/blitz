@@ -1,4 +1,6 @@
 use markup5ever::{LocalName, local_name};
+use style::values::computed::Display;
+use style::values::specified::box_::DisplayOutside;
 use taffy::{
     AvailableSpace, BoxSizing, CalcHandle, CoreStyle, LayoutInput, LayoutOutput, MaybeMath,
     MaybeResolve, RequestedAxis, ResolveOrZero as _, RunMode, Size, SizingMode,
@@ -453,9 +455,10 @@ pub fn compute_replaced_layout(
     LayoutOutput::from_sizes(size + pb_sum, overflow_rect_for(size))
 }
 
-/// Inline-level elements that are laid out as atomic inline boxes (with their own
-/// layout box) rather than being flattened into the surrounding text layout.
-pub(crate) fn is_inline_box_element(tag_name: &LocalName) -> bool {
+/// Elements whose rendering is not entirely controlled by CSS: CSS replaced
+/// elements and form controls, which browsers handle alike. They are laid out as
+/// a single box with their own intrinsic size.
+pub(crate) fn is_replaced_box(tag_name: &LocalName) -> bool {
     is_replaced_element(tag_name)
         || *tag_name == local_name!("input")
         || *tag_name == local_name!("textarea")
@@ -463,4 +466,18 @@ pub(crate) fn is_inline_box_element(tag_name: &LocalName) -> bool {
         // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
         // — a select renders as an inline-block box.
         || *tag_name == local_name!("select")
+}
+
+/// The used `display` of a replaced box
+/// (<https://drafts.csswg.org/css-display/#layout-specific-display>): when the
+/// computed value is layout-internal, the element is handled as inline, so
+/// whitespace collapsing and anonymous boxes are generated around it as if it
+/// never had the layout-internal value.
+pub(crate) fn replaced_used_display(display: Display) -> Display {
+    match display.outside() {
+        DisplayOutside::InternalTable
+        | DisplayOutside::InternalRuby
+        | DisplayOutside::TableCaption => Display::inline(),
+        _ => display,
+    }
 }

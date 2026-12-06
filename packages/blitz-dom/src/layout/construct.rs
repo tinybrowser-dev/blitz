@@ -32,7 +32,7 @@ use super::{
     damage::ALL_DAMAGE,
     inline::{drop_down_select_shown_text, option_shown_text},
     list::collect_list_item_children,
-    replaced::is_inline_box_element,
+    replaced::is_replaced_box,
     table::build_table_context,
 };
 
@@ -1140,7 +1140,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                         }
                         (DisplayOutside::Inline, DisplayInside::Flow) => {
                             let tag_name = &element_data.name.local;
-                            if is_inline_box_element(tag_name) {
+                            if is_replaced_box(tag_name) {
                                 Action::Push
                             } else if *tag_name == local_name!("br") {
                                 node.remove_damage(
