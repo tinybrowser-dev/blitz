@@ -402,11 +402,18 @@ pub struct BaseDocument {
     /// (<https://drafts.csswg.org/css-font-loading/#dom-fontface-status>).
     pub(crate) pending_font_face_events: Vec<crate::font_face_events::PendingFontFaceEvent>,
     /// Current CSS Font Loading status for each `@font-face` rule this document
-    /// has started loading, keyed by CSSOM `(sheet, path)` so realms created
-    /// after settlement observe the same state
-    /// (<https://drafts.csswg.org/css-font-loading/#dom-fontface-status>).
+    /// has started loading, keyed by the rule's CSS connection identity so
+    /// realms created after settlement observe the same state
+    /// (<https://drafts.csswg.org/css-font-loading/#font-face-css-connection>).
     pub(crate) font_face_states:
-        HashMap<u64, HashMap<Vec<usize>, crate::font_face_events::FontFaceRuleStatus>>,
+        HashMap<crate::font_face_events::FontFaceId, crate::font_face_events::FontFaceRuleStatus>,
+    /// The CSS connection identity of every `@font-face` rule this document
+    /// has walked, kept so the rule keeps the same identity when CSSOM
+    /// insertion or deletion moves its positional path
+    /// (<https://drafts.csswg.org/css-font-loading/#font-face-css-connection>).
+    pub(crate) font_face_rules:
+        HashMap<crate::font_face_events::FontFaceId, crate::font_face_events::FontFaceRuleRecord>,
+    pub(crate) next_font_face_id: u64,
     /// Every `@font-face` rule a document sheet declares, kept from the sheet
     /// walk until its owner drops the sheet. A rule downloads only when a
     /// rendered `(font-family, font-style, font-weight, font-width)` and
@@ -977,6 +984,8 @@ impl BaseDocument {
             pending_animation_events: Vec::new(),
             pending_font_face_events: Vec::new(),
             font_face_states: HashMap::new(),
+            font_face_rules: HashMap::new(),
+            next_font_face_id: 1,
             font_faces: Vec::new(),
             font_invalidation_deferred: false,
             font_invalidation_pending: false,
@@ -2154,9 +2163,7 @@ impl BaseDocument {
         let Some(id) = self.node_cssom_sheet.remove(&node_id) else {
             return;
         };
-        // A detached sheet's deferred `@font-face` rules can no longer be used.
-        self.font_faces
-            .retain(|pending| pending.key.cssom_sheet != id);
+        self.forget_sheet_font_faces(id);
         if let Some(record) = self.cssom_sheets.get_mut(&id) {
             record.live = false;
             record.shadow_roots.clear();
@@ -2536,8 +2543,6 @@ impl BaseDocument {
     /// The sheet's location is the referrer for every font it names, and its
     /// response carried the policy the embedder applies
     /// (<https://w3c.github.io/webappsec-referrer-policy/#integration-with-css>).
-    /// `cssom_sheet` is the id the CSSOM registration just handed the sheet;
-    /// a rule reports its outcome at that address.
     fn load_sheet_font_faces(
         &mut self,
         sheet: &DocumentStyleSheet,
@@ -2545,10 +2550,11 @@ impl BaseDocument {
         cssom_sheet: u64,
     ) {
         let faces: Vec<(
-            crate::net::FontFaceLoadKey,
+            ServoArc<Locked<FontFaceRule>>,
             Option<String>,
             Option<Vec<cssparser::UnicodeRange>>,
             crate::font_face_match::FaceDescriptors,
+            Option<url::Url>,
         )> = {
             let guard = self.guard.read();
             let contents = sheet.contents(&guard);
@@ -2556,32 +2562,39 @@ impl BaseDocument {
             contents
                 .rules(&guard)
                 .iter()
-                .enumerate()
-                .filter_map(|(index, rule)| match rule {
-                    CssRule::FontFace(rule) => {
-                        let descriptors = &rule.read_with(&guard).descriptors;
-                        Some((
-                            crate::net::FontFaceLoadKey {
-                                rule: rule.clone(),
-                                sheet_url: sheet_url.clone(),
-                                source_index: 0,
-                                cssom_sheet,
-                                cssom_path: vec![index],
-                            },
-                            descriptors
-                                .font_family
-                                .as_ref()
-                                .map(|family| family.name.to_ascii_lowercase().to_string()),
-                            descriptors.unicode_range.clone(),
-                            crate::font_face_match::FaceDescriptors::from_descriptors(descriptors),
-                        ))
-                    }
-                    _ => None,
+                .filter_map(|rule| {
+                    let CssRule::FontFace(rule) = rule else {
+                        return None;
+                    };
+                    let descriptors = &rule.read_with(&guard).descriptors;
+                    Some((
+                        rule.clone(),
+                        descriptors
+                            .font_family
+                            .as_ref()
+                            .map(|family| family.name.to_ascii_lowercase().to_string()),
+                        descriptors.unicode_range.clone(),
+                        crate::font_face_match::FaceDescriptors::from_descriptors(descriptors),
+                        sheet_url.clone(),
+                    ))
                 })
                 .collect()
         };
-        for (key, family, unicode_range, descriptors) in faces {
-            self.queue_font_face(key, node_id, family, unicode_range, descriptors);
+        for (rule, family, unicode_range, descriptors, sheet_url) in faces {
+            let id = self.font_face_id(&rule, cssom_sheet);
+            self.queue_font_face(
+                crate::net::FontFaceLoadKey {
+                    id,
+                    rule,
+                    sheet_url,
+                    source_index: 0,
+                    cssom_sheet,
+                },
+                node_id,
+                family,
+                unicode_range,
+                descriptors,
+            );
         }
     }
 
@@ -2598,18 +2611,14 @@ impl BaseDocument {
     ) {
         let Some(family) = family else {
             self.record_font_face_settled(
-                key.rule,
+                key.id,
                 crate::font_face_events::FontFaceLoadStatus::Error,
                 None,
-                key.cssom_sheet,
-                key.cssom_path,
             );
             return;
         };
         // A re-added or re-walked sheet replaces its old records.
-        self.font_faces.retain(|face| {
-            face.key.cssom_sheet != key.cssom_sheet || face.key.cssom_path != key.cssom_path
-        });
+        self.font_faces.retain(|face| face.key.id != key.id);
         self.font_faces.push(crate::net::FontFaceRecord {
             key,
             node_id,
@@ -2625,15 +2634,12 @@ impl BaseDocument {
     /// sheet walk would find. It starts when the document uses the rule's
     /// family, like a rule parsed from a sheet
     /// (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
-    /// `cssom_sheet` and `cssom_path` are the address the rule was inserted
-    /// at, so its outcome reports where script can find it.
     pub(crate) fn load_font_face_rule(
         &mut self,
         rule: &ServoArc<Locked<FontFaceRule>>,
         sheet_url: Option<url::Url>,
         node_id: Option<NodeId>,
         cssom_sheet: u64,
-        cssom_path: &[usize],
     ) {
         let (family, unicode_range, descriptors) = {
             let guard = self.guard.read();
@@ -2647,13 +2653,14 @@ impl BaseDocument {
                 crate::font_face_match::FaceDescriptors::from_descriptors(descriptors),
             )
         };
+        let id = self.font_face_id(rule, cssom_sheet);
         self.queue_font_face(
             crate::net::FontFaceLoadKey {
+                id,
                 rule: rule.clone(),
                 sheet_url,
                 source_index: 0,
                 cssom_sheet,
-                cssom_path: cssom_path.to_vec(),
             },
             node_id,
             family,
@@ -2844,15 +2851,13 @@ impl BaseDocument {
                 // face the embedder creates from it waiting forever
                 // (<https://drafts.csswg.org/css-fonts-4/#font-family-desc>).
                 self.record_font_face_settled(
-                    key.rule,
+                    key.id,
                     crate::font_face_events::FontFaceLoadStatus::Error,
                     None,
-                    key.cssom_sheet,
-                    key.cssom_path,
                 );
                 return;
             };
-            self.set_font_face_loading(key.cssom_sheet, &key.cssom_path);
+            self.set_font_face_loading(key.id);
             crate::net::fetch_font_face_source(
                 crate::net::FontFaceLoadKey {
                     source_index: index,
@@ -2871,11 +2876,9 @@ impl BaseDocument {
             return;
         }
         self.record_font_face_settled(
-            key.rule,
+            key.id,
             crate::font_face_events::FontFaceLoadStatus::Error,
             None,
-            key.cssom_sheet,
-            key.cssom_path,
         );
     }
 
@@ -3071,11 +3074,9 @@ impl BaseDocument {
                 }
                 if let Some(key) = res.font_face {
                     self.record_font_face_settled(
-                        key.rule,
+                        key.id,
                         crate::font_face_events::FontFaceLoadStatus::Loaded,
                         res.resolved_url,
-                        key.cssom_sheet,
-                        key.cssom_path,
                     );
                 }
 
@@ -5954,16 +5955,17 @@ mod font_face_source_loop_tests {
             .expect("the sheet must hold a @font-face rule")
     }
 
-    /// A walk key for a rule the test holds outside any CSSOM sheet. These
-    /// tests read the event's status, not the address it reports, so the
-    /// sheet id and path are whatever a delivery would find.
-    fn walk_key(rule: &ServoArc<Locked<FontFaceRule>>, source_index: usize) -> FontFaceLoadKey {
+    fn walk_key(
+        document: &mut BaseDocument,
+        rule: &ServoArc<Locked<FontFaceRule>>,
+        source_index: usize,
+    ) -> FontFaceLoadKey {
         FontFaceLoadKey {
+            id: document.font_face_id(rule, 0),
             rule: rule.clone(),
             sheet_url: None,
             source_index,
             cssom_sheet: 0,
-            cssom_path: Vec::new(),
         }
     }
 
@@ -5999,11 +6001,13 @@ mod font_face_source_loop_tests {
             &document,
             "@font-face { font-family: X; src: local(HeldFace), url(dead.svg) }",
         );
-        document.load_font_face_sources(walk_key(&rule, 0), None);
+        let key = walk_key(&mut document, &rule, 0);
+        let id = key.id;
+        document.load_font_face_sources(key, None);
         let events = document.take_pending_font_face_events();
         assert_eq!(events.len(), 1, "the skipped sources settle the rule once");
         assert_eq!(events[0].status, FontFaceLoadStatus::Error);
-        assert!(ServoArc::ptr_eq(&events[0].rule, &rule));
+        assert_eq!(events[0].id, id);
     }
 
     /// Bytes that register no face are a failed source: the load moves the
@@ -6016,13 +6020,15 @@ mod font_face_source_loop_tests {
             &document,
             "@font-face { font-family: X; src: url(dead.ttf), local(HeldFace), url(dead2.svg) }",
         );
+        let key = walk_key(&mut document, &rule, 0);
+        let id = key.id;
         document.load_resource(ResourceLoadResponse {
             request_id: 0,
             node_id: None,
             resolved_url: Some(String::from("test://dead")),
             image_key: None,
             origin_clean: false,
-            font_face: Some(walk_key(&rule, 0)),
+            font_face: Some(key),
             // Bytes that parse as no font face: the source failed.
             result: Ok(Resource::Font(
                 blitz_traits::net::Bytes::from_static(b"not a font at all"),
@@ -6035,7 +6041,7 @@ mod font_face_source_loop_tests {
         let events = document.take_pending_font_face_events();
         assert_eq!(events.len(), 1, "the advance settles the rule once");
         assert_eq!(events[0].status, FontFaceLoadStatus::Error);
-        assert!(ServoArc::ptr_eq(&events[0].rule, &rule));
+        assert_eq!(events[0].id, id);
     }
 
     #[test]
@@ -6043,27 +6049,22 @@ mod font_face_source_loop_tests {
         use crate::font_face_events::FontFaceRuleStatus;
 
         let mut document = BaseDocument::new(DocumentConfig::default());
-        assert_eq!(
-            document.font_face_status(7, &[0]),
-            FontFaceRuleStatus::Unloaded
-        );
-
         let rule = font_face_rule(
             &document,
             "@font-face { font-family: TestFace; src: url(https://example.test/font.ttf) }",
         );
+        let id = document.font_face_id(&rule, 7);
+        assert_eq!(document.font_face_status(id), FontFaceRuleStatus::Unloaded);
+
         let key = FontFaceLoadKey {
+            id,
             rule: rule.clone(),
             sheet_url: None,
             source_index: 0,
             cssom_sheet: 7,
-            cssom_path: vec![0],
         };
         document.load_font_face_sources(key.clone(), None);
-        assert_eq!(
-            document.font_face_status(7, &[0]),
-            FontFaceRuleStatus::Loading
-        );
+        assert_eq!(document.font_face_status(id), FontFaceRuleStatus::Loading);
 
         document.load_resource(ResourceLoadResponse {
             request_id: 0,
@@ -6083,10 +6084,7 @@ mod font_face_source_loop_tests {
         let events = document.take_pending_font_face_events();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].status, FontFaceLoadStatus::Loaded);
-        assert_eq!(
-            document.font_face_status(7, &[0]),
-            FontFaceRuleStatus::Loaded
-        );
+        assert_eq!(document.font_face_status(id), FontFaceRuleStatus::Loaded);
     }
 }
 
