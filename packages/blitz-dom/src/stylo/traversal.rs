@@ -9,11 +9,17 @@ use crate::animation_events::{AnimationEventKind, PendingAnimationEvent};
 use crate::node::Node;
 use style::animation::AnimationState;
 use style::animation::KeyframesIterationState;
+use style::computed_value_flags::ComputedValueFlags;
+use style::context::CascadeInputs;
 use style::global_style_data::STYLE_THREAD_POOL;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
+use style::rule_tree::RuleCascadeFlags;
 use style::selector_parser::PseudoElement;
 use style::selector_parser::RestyleDamage;
+use style::style_resolver::{
+    PrimaryStyle, PseudoElementResolution, ResolvedStyle, StyleResolverForElement,
+};
 use style::{
     Atom,
     context::{
@@ -337,29 +343,95 @@ impl crate::document::BaseDocument {
     }
 
     /// [`Self::resolve_undisplayed_style`] for one of an element's eager
-    /// pseudo-elements, for `getComputedStyle()`. A pseudo-element the style
-    /// engine would not generate has no style of its own
-    /// (<https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle>).
+    /// pseudo-elements, for `getComputedStyle()`. The regular style traversal
+    /// drops an eager pseudo-element that is definitely not generated (no
+    /// `content`, or `display: none`), but CSSOM resolves the declarations of
+    /// every pseudo-element that is assumed to exist
+    /// (<https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle>), so the
+    /// pseudo style is resolved on demand with forced pseudo resolution.
+    ///
+    /// A pseudo-element with no matching rule has no cascade input at all, so
+    /// it is cascaded from an empty rule set to produce its inherited and
+    /// initial values.
     pub fn resolve_undisplayed_pseudo_style(
         &self,
         node_id: NodeId,
         pseudo: PseudoElement,
     ) -> Option<Arc<ComputedValues>> {
-        self.resolve_undisplayed_styles(node_id)?
-            .pseudos
-            .get(&pseudo)
-            .cloned()
+        let node = self.nodes.get(node_id)?;
+        if !node.is_element() || !node.flags.is_in_document() {
+            return None;
+        }
+        self.with_style_context(|context| {
+            let styles = resolve_style(
+                context,
+                BlitzNode(node),
+                RuleInclusion::All,
+                Some(&pseudo),
+                None,
+            );
+            if let Some(style) = styles.pseudos.get(&pseudo).cloned() {
+                return Some(style);
+            }
+            let primary = PrimaryStyle {
+                style: ResolvedStyle(styles.get_primary()?.clone()),
+                reused_via_rule_node: false,
+            };
+            Some(
+                StyleResolverForElement::new(
+                    BlitzNode(node),
+                    context,
+                    RuleInclusion::All,
+                    PseudoElementResolution::Force,
+                )
+                .cascade_style_and_visited_for_pseudo_with_default_parents(
+                    CascadeInputs {
+                        rules: None,
+                        visited_rules: None,
+                        flags: ComputedValueFlags::empty(),
+                        included_cascade_flags: RuleCascadeFlags::empty(),
+                    },
+                    &pseudo,
+                    &primary,
+                )
+                .0,
+            )
+        })
     }
 
     /// The primary and eager pseudo-element styles of an element the regular
     /// style traversal skipped because it lives inside a `display: none`
     /// subtree.
     fn resolve_undisplayed_styles(&self, node_id: NodeId) -> Option<style::data::ElementStyles> {
+        self.resolve_styles(node_id, None)
+    }
+
+    /// Resolve an element's primary and eager pseudo-element styles, forcing
+    /// eager pseudo-element resolution when `pseudo` names one. Stylo's
+    /// `resolve_style` always forces the pseudo styles of `element`; the
+    /// `pseudo` argument only relaxes its precondition that the element is
+    /// unstyled, for the `getComputedStyle(elt, pseudoElt)` case.
+    fn resolve_styles(
+        &self,
+        node_id: NodeId,
+        pseudo: Option<&PseudoElement>,
+    ) -> Option<style::data::ElementStyles> {
         let node = self.nodes.get(node_id)?;
         if !node.is_element() || !node.flags.is_in_document() {
             return None;
         }
 
+        Some(self.with_style_context(|context| {
+            resolve_style(context, BlitzNode(node), RuleInclusion::All, pseudo, None)
+        }))
+    }
+
+    /// Run `f` with a style context for resolving an element outside the
+    /// regular traversal.
+    fn with_style_context<'n, T>(
+        &'n self,
+        f: impl for<'ctx> FnOnce(&mut StyleContext<'ctx, BlitzNode<'n>>) -> T,
+    ) -> T {
         style::thread_state::enter(ThreadState::LAYOUT);
 
         let guard = &self.guard;
@@ -379,24 +451,18 @@ impl crate::document::BaseDocument {
             registered_speculative_painters: &RegisteredPaintersImpl,
         };
         // The thread-local context's sequential task list asserts the LAYOUT state when dropped
-        let styles = {
+        let result = {
             let mut thread_local = ThreadLocalStyleContext::new();
             let mut context = StyleContext {
                 shared: &shared,
                 thread_local: &mut thread_local,
             };
-            resolve_style(
-                &mut context,
-                BlitzNode(node),
-                RuleInclusion::All,
-                None,
-                None,
-            )
+            f(&mut context)
         };
 
         style::thread_state::exit(ThreadState::LAYOUT);
 
-        Some(styles)
+        result
     }
 }
 

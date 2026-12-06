@@ -789,17 +789,23 @@ impl BaseDocument {
             return self.resolved_style_value(layout_node, property_name);
         }
         let stored = node.try_stylo_element_data().and_then(|data| data.get());
-        let undisplayed;
-        let pseudo_style = match &stored {
-            Some(data) => data.styles.pseudos.get(&pseudo).cloned(),
-            None => {
-                undisplayed = self.resolve_undisplayed_pseudo_style(node_id, pseudo);
-                undisplayed.clone()
-            }
-        };
+        let pseudo_style = stored
+            .and_then(|data| data.styles.pseudos.get(&pseudo).cloned())
+            .or_else(|| self.resolve_undisplayed_pseudo_style(node_id, pseudo));
         let Some(pseudo_style) = pseudo_style else {
             return String::new();
         };
+        // `content: normal` computes to `none` on ::before and ::after
+        // (<https://drafts.csswg.org/css-content/#content-property>).
+        if property_name.eq_ignore_ascii_case("content")
+            && pseudo.is_before_or_after()
+            && matches!(
+                pseudo_style.get_counters().content,
+                style::values::computed::Content::Normal
+            )
+        {
+            return "none".to_owned();
+        }
         let Ok(property_id) = PropertyId::parse_enabled_for_all_content(property_name) else {
             return String::new();
         };
@@ -833,10 +839,9 @@ impl BaseDocument {
                     return Vec::new();
                 }
                 let stored = node.try_stylo_element_data().and_then(|data| data.get());
-                match &stored {
-                    Some(data) => data.styles.pseudos.get(&pseudo).cloned(),
-                    None => self.resolve_undisplayed_pseudo_style(node_id, pseudo),
-                }
+                stored
+                    .and_then(|data| data.styles.pseudos.get(&pseudo).cloned())
+                    .or_else(|| self.resolve_undisplayed_pseudo_style(node_id, pseudo))
             }
             None => match node.primary_styles() {
                 Some(styles) => Some(ServoArc::clone(&styles)),

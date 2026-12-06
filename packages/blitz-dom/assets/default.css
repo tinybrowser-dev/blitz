@@ -36,6 +36,11 @@
     unicode-bidi: isolate;
 }
 
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-inert-attribute */
+[inert] {
+    interactivity: inert !important;
+}
+
 /* https://svgwg.org/svg2-draft/styling.html#UAStyleSheet */
 svg|svg:not(:root) {
     overflow: hidden;
