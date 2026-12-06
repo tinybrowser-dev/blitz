@@ -4173,13 +4173,22 @@ impl BaseDocument {
         }
         let sets = self.animations.sets.read();
         sets.values().any(|set| {
-            !set.transitions.is_empty()
-                || set.animations.iter().any(|animation| {
-                    matches!(
-                        animation.iteration_state,
-                        style::animation::KeyframesIterationState::Finite(_, _)
-                    )
-                })
+            set.transitions.iter().any(|transition| {
+                matches!(
+                    transition.state,
+                    style::animation::AnimationState::Pending
+                        | style::animation::AnimationState::Running
+                )
+            }) || set.animations.iter().any(|animation| {
+                matches!(
+                    animation.state,
+                    style::animation::AnimationState::Pending
+                        | style::animation::AnimationState::Running
+                ) && matches!(
+                    animation.iteration_state,
+                    style::animation::KeyframesIterationState::Finite(_, _)
+                )
+            })
         })
     }
 
