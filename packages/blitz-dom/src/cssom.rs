@@ -741,7 +741,7 @@ impl BaseDocument {
             let mut guard = self.guard.write();
             *sheet.0.contents.write_with(&mut guard) = contents;
         }
-        self.font_face_states.remove(&sheet_id);
+        self.forget_sheet_font_faces(sheet_id);
         if let Some(record) = self.cssom_sheets.get_mut(&sheet_id) {
             record.origin_clean = true;
         }
@@ -975,6 +975,28 @@ impl BaseDocument {
         })
     }
 
+    /// The CSS connection identity of the `@font-face` rule at `path`, or
+    /// `None` when the rule there is another kind. The identity follows the
+    /// rule object, so CSSOM insertion and deletion before it do not change
+    /// it
+    /// (<https://drafts.csswg.org/css-font-loading/#font-face-css-connection>).
+    pub fn cssom_font_face_id(
+        &mut self,
+        sheet_id: u64,
+        path: &[usize],
+    ) -> Option<crate::font_face_events::FontFaceId> {
+        let record = self.cssom_sheets.get(&sheet_id)?;
+        let rule = {
+            let guard = self.guard.read();
+            let handle = Self::resolve_rule(&record.sheet, &guard, path, |_| {})?;
+            let RuleHandle::Rule(CssRule::FontFace(rule)) = handle else {
+                return None;
+            };
+            rule
+        };
+        Some(self.font_face_id(&rule, sheet_id))
+    }
+
     /// Insert a rule parsed from `rule` at `index` in the rule list at `path`
     /// (`CSSStyleSheet.insertRule` / `CSSGroupingRule.insertRule` /
     /// `CSSKeyframesRule.appendRule`). Returns the index of the inserted rule.
@@ -1109,11 +1131,7 @@ impl BaseDocument {
         drop(guard);
         self.dirty_sheet_shadows(sheet_id);
         if let Some(rule) = inserted_font_face {
-            // The rule's CSSOM address is the list's path plus its index;
-            // its outcome reports there.
-            let mut rule_path = path.to_vec();
-            rule_path.push(index);
-            self.load_font_face_rule(&rule, None, owner, sheet_id, &rule_path);
+            self.load_font_face_rule(&rule, None, owner, sheet_id);
         }
         Ok(index)
     }

@@ -12,23 +12,22 @@ use style::font_face::FontFaceRule;
 use style::servo_arc::Arc as ServoArc;
 use style::shared_lock::Locked;
 
-/// One settled `@font-face` rule.
+// https://drafts.csswg.org/css-font-loading/#font-face-css-connection
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontFaceId(pub u64);
+
+pub(crate) struct FontFaceRuleRecord {
+    pub rule: ServoArc<Locked<FontFaceRule>>,
+    pub sheet: u64,
+}
+
+/// One settled `@font-face` rule, named by the identity its CSS connection
+/// keeps across CSSOM mutations.
 #[derive(Debug, Clone)]
 pub struct PendingFontFaceEvent {
-    /// The rule the outcome belongs to, by identity: the same `Arc` the
-    /// document's sheets hold.
-    pub rule: ServoArc<Locked<FontFaceRule>>,
+    pub id: FontFaceId,
     pub status: FontFaceLoadStatus,
-    /// The final URL of the source that settled the rule, when the settling
-    /// source had one.
     pub url: Option<String>,
-    /// The rule's CSSOM address at the time the walk started: the sheet id
-    /// and the rule path that names it in `document.styleSheets`. The walk
-    /// records it rather than resolving it at delivery, because a
-    /// re-processed style element replaces its sheet and leaves the rule
-    /// unfindable by then.
-    pub sheet: u64,
-    pub path: Vec<usize>,
 }
 
 /// The terminal state of one rule's source list.
@@ -59,30 +58,65 @@ impl crate::document::BaseDocument {
         std::mem::take(&mut self.pending_font_face_events)
     }
 
-    /// Return the current load status of the `@font-face` rule at `(sheet, path)`
+    /// Return the current load status of the CSS-connected rule `id`
     /// (<https://drafts.csswg.org/css-font-loading/#dom-fontface-status>).
-    pub fn font_face_status(&self, sheet: u64, path: &[usize]) -> FontFaceRuleStatus {
+    pub fn font_face_status(&self, id: FontFaceId) -> FontFaceRuleStatus {
         self.font_face_states
-            .get(&sheet)
-            .and_then(|rules| rules.get(path))
+            .get(&id)
             .copied()
             .unwrap_or(FontFaceRuleStatus::Unloaded)
     }
 
-    pub(crate) fn set_font_face_loading(&mut self, sheet: u64, path: &[usize]) {
+    pub(crate) fn font_face_id(
+        &mut self,
+        rule: &ServoArc<Locked<FontFaceRule>>,
+        sheet: u64,
+    ) -> FontFaceId {
+        if let Some((id, _)) = self
+            .font_face_rules
+            .iter()
+            .find(|(_, existing)| ServoArc::ptr_eq(&existing.rule, rule))
+        {
+            return *id;
+        }
+        let id = FontFaceId(self.next_font_face_id);
+        self.next_font_face_id = self.next_font_face_id.saturating_add(1);
+        self.font_face_rules.insert(
+            id,
+            FontFaceRuleRecord {
+                rule: rule.clone(),
+                sheet,
+            },
+        );
+        id
+    }
+
+    pub(crate) fn forget_sheet_font_faces(&mut self, sheet: u64) {
+        let ids: Vec<FontFaceId> = self
+            .font_face_rules
+            .iter()
+            .filter(|(_, record)| record.sheet == sheet)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            self.font_face_rules.remove(id);
+            self.font_face_states.remove(id);
+        }
+        self.font_faces.retain(|face| !ids.contains(&face.key.id));
+        self.pending_font_face_events
+            .retain(|event| !ids.contains(&event.id));
+    }
+
+    pub(crate) fn set_font_face_loading(&mut self, id: FontFaceId) {
         self.font_face_states
-            .entry(sheet)
-            .or_default()
-            .insert(path.to_vec(), FontFaceRuleStatus::Loading);
+            .insert(id, FontFaceRuleStatus::Loading);
     }
 
     pub(crate) fn record_font_face_settled(
         &mut self,
-        rule: ServoArc<Locked<FontFaceRule>>,
+        id: FontFaceId,
         status: FontFaceLoadStatus,
         url: Option<String>,
-        sheet: u64,
-        path: Vec<usize>,
     ) {
         let rule_status = match status {
             FontFaceLoadStatus::Loaded => FontFaceRuleStatus::Loaded,
@@ -92,24 +126,12 @@ impl crate::document::BaseDocument {
         // its family, so later matching must not select it
         // (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
         if status == FontFaceLoadStatus::Error {
-            if let Some(face) = self
-                .font_faces
-                .iter_mut()
-                .find(|face| face.key.cssom_sheet == sheet && face.key.cssom_path == path)
-            {
+            if let Some(face) = self.font_faces.iter_mut().find(|face| face.key.id == id) {
                 face.failed = true;
             }
         }
-        self.font_face_states
-            .entry(sheet)
-            .or_default()
-            .insert(path.clone(), rule_status);
-        self.pending_font_face_events.push(PendingFontFaceEvent {
-            rule,
-            status,
-            url,
-            sheet,
-            path,
-        });
+        self.font_face_states.insert(id, rule_status);
+        self.pending_font_face_events
+            .push(PendingFontFaceEvent { id, status, url });
     }
 }
