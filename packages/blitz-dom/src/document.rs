@@ -2393,11 +2393,22 @@ impl BaseDocument {
     /// (<https://dom.spec.whatwg.org/#concept-node-move>,
     /// <https://drafts.csswg.org/cssom/#concept-document-or-shadow-root-css-style-sheets>).
     fn insert_stylesheet_in_tree_order(&mut self, node_id: NodeId, stylesheet: DocumentStyleSheet) {
+        use style::stylesheets::StylesheetInDocument;
+
+        let guard = self.guard.read();
+        let origin = stylesheet.contents(&guard).origin;
+        // Only a sheet of the same origin can be the insertion point: the
+        // stylist keeps one set per origin, and `insert_stylesheet_before`
+        // looks the point up in that set. Origin sorts before document order
+        // in the cascade, so a sheet's position relative to other origins
+        // carries no meaning (<https://drafts.csswg.org/css-cascade-5/#cascade-sort>).
         let insertion_point = self
             .nodes_to_stylesheet
             .iter()
-            .filter(|(owner, _)| {
-                **owner != node_id && self.precedes_in_tree_order(node_id, **owner)
+            .filter(|(owner, sheet)| {
+                **owner != node_id
+                    && sheet.contents(&guard).origin == origin
+                    && self.precedes_in_tree_order(node_id, **owner)
             })
             .min_by(|(left, _), (right, _)| {
                 if self.precedes_in_tree_order(**left, **right) {
@@ -2410,15 +2421,18 @@ impl BaseDocument {
 
         if let Some(insertion_point) = insertion_point {
             self.stylist
-                .insert_stylesheet_before(stylesheet, insertion_point, &self.guard.read())
-        } else if let Some(first_adopted) = self.adopted_stylesheets.first().cloned() {
+                .insert_stylesheet_before(stylesheet, insertion_point, &guard)
+        } else if let Some(first_adopted) = self
+            .adopted_stylesheets
+            .iter()
+            .find(|sheet| sheet.contents(&guard).origin == origin)
+        {
             // A document sheet always precedes the document's adopted sheets
             // (<https://drafts.csswg.org/cssom/#extensions-to-the-document-or-shadow-root-interface>).
             self.stylist
-                .insert_stylesheet_before(stylesheet, first_adopted, &self.guard.read())
+                .insert_stylesheet_before(stylesheet, first_adopted.clone(), &guard)
         } else {
-            self.stylist
-                .append_stylesheet(stylesheet, &self.guard.read())
+            self.stylist.append_stylesheet(stylesheet, &guard)
         }
     }
 
