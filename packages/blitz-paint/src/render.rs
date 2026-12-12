@@ -141,6 +141,9 @@ pub struct BlitzDomPainter<'dom, 'a> {
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
+
+    /// Pre-painted content documents for this DOM tree's `<iframe>` elements
+    pub(crate) external_sub_documents: Option<&'a dyn crate::ExternalSubDocumentProvider>,
 }
 
 impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
@@ -182,7 +185,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
             custom_widget_scenes,
+            external_sub_documents: None,
         }
+    }
+
+    pub fn with_external_sub_documents(
+        mut self,
+        external_sub_documents: Option<&'a dyn crate::ExternalSubDocumentProvider>,
+    ) -> Self {
+        self.external_sub_documents = external_sub_documents;
+        self
     }
 
     /// The node whose background is painted over the whole canvas.
@@ -1476,6 +1488,29 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_sub_document(&self, scene: &mut impl PaintScene) {
+        // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-iframe-element — the content navigable's document is rendered in the iframe's content box and clipped to it. It fills that box: `object-fit` does not apply to iframes.
+        if let Some(provider) = self.context.external_sub_documents
+            && let Some(sub_scene) = provider.scene(self.node.id)
+        {
+            let content_box = self.frame.content_box();
+            let transform = self.transform.then_translate(Vec2 {
+                x: content_box.origin().x,
+                y: content_box.origin().y,
+            });
+            self.context.layer_manager.maybe_with_layer(
+                scene,
+                true,
+                BlendMode::default(),
+                1.0,
+                self.transform,
+                &self.frame.content_box_path(),
+                None,
+                None,
+                |scene| scene.append_scene(sub_scene.clone(), transform),
+            );
+            return;
+        }
+
         if let Some(sub_doc) = self.element.sub_doc_data().map(|doc| doc.inner()) {
             let scale = self.scale;
             let content_box = self.frame.content_box();
@@ -1496,7 +1531,8 @@ impl ElementCx<'_, '_> {
                 initial_x,
                 initial_y,
                 self.custom_widget_scenes,
-            );
+            )
+            .with_external_sub_documents(self.context.external_sub_documents);
             painter.paint_scene(scene);
         }
     }

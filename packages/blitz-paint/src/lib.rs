@@ -33,6 +33,15 @@ const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 /// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
 type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
 
+/// Pre-painted scenes for elements whose content document is not part of this
+/// DOM tree. A browser shell that keeps `<iframe>` content in its own frame
+/// tree supplies one; `blitz-dom`'s own sub-documents do not use it.
+pub trait ExternalSubDocumentProvider {
+    /// The scene for the element's content document, in the document's own
+    /// device-pixel coordinates with its viewport origin at `(0, 0)`.
+    fn scene(&self, node_id: NodeId) -> Option<&Scene>;
+}
+
 /// Paint a [`blitz_dom::BaseDocument`] by pushing drawing commands into
 /// an impl [`anyrender::PaintScene`].
 ///
@@ -51,6 +60,23 @@ pub fn paint_scene(
     x_offset: u32,
     y_offset: u32,
 ) {
+    paint_scene_with_sub_documents(
+        scene, doc, scale, width, height, x_offset, y_offset, None,
+    );
+}
+
+/// [`paint_scene`] with pre-painted content documents supplied by the caller.
+// https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-iframe-element
+pub fn paint_scene_with_sub_documents(
+    scene: &mut impl PaintScene,
+    doc: &mut BaseDocument,
+    scale: f64,
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+    external_sub_documents: Option<&dyn ExternalSubDocumentProvider>,
+) {
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
     //
@@ -68,7 +94,8 @@ pub fn paint_scene(
         x_offset as f64,
         y_offset as f64,
         &custom_widget_scenes,
-    );
+    )
+    .with_external_sub_documents(external_sub_documents);
     generator.paint_scene(scene);
 
     // println!(
