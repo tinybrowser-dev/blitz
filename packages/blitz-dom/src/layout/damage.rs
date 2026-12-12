@@ -52,22 +52,17 @@ impl BaseDocument {
     /// Union `RestyleDamage` up the tree and clear the layout caches of every
     /// node whose subtree needs relayout.
     ///
-    /// Damage is stored on (styled) DOM nodes, so this pass walks the DOM tree
-    /// (`children` + `::before`/`::after`): `display:contents` nodes and the
-    /// inline descendants of inline roots carry damage but are not layout
+    /// Damage is stored on (styled) DOM nodes, so this pass walks the flat
+    /// tree (`flat_children` + `::before`/`::after`), which is the tree boxes
+    /// are generated from (<https://drafts.csswg.org/css-scoping-1/#flat-tree>):
+    /// a slotted element's damage reaches the slot and the shadow-tree boxes
+    /// around it, not just its light-tree parent. `display:contents` nodes and
+    /// the inline descendants of inline roots carry damage but are not layout
     /// children. Owned anonymous boxes are refreshed through `anonymous_blocks`,
     /// without revisiting their DOM children. Damage inside an anonymous box
     /// also invalidates its cache by walking `layout_parent` upward.
     pub(crate) fn propagate_damage_flags(&mut self, node_id: NodeId) -> RestyleDamage {
-        // A shadow root has no stylo element data of its own, but its children
-        // are layout children of the host (<https://dom.spec.whatwg.org/#concept-shadow-root>).
-        let is_shadow_root = matches!(
-            self.nodes[node_id].data,
-            crate::node::NodeData::ShadowRoot { .. }
-        );
-        let own_damage = if is_shadow_root {
-            RestyleDamage::empty()
-        } else if let Some(data) = self.nodes[node_id]
+        let own_damage = if let Some(data) = self.nodes[node_id]
             .try_stylo_element_data_mut()
             .and_then(|s| s.get_mut())
         {
@@ -81,44 +76,24 @@ impl BaseDocument {
         // skipped themselves because damage marking walks the DOM parent
         // chain, which bypasses anonymous boxes: a damaged node's flagged
         // ancestors may reach it only through an unflagged anonymous wrapper.
-        // Shadow roots are not skipped either: damage marking propagates from
-        // their children straight to the host (`flat_parent`), so the root has
-        // no flag of its own to signal that its subtree needs visiting.
         {
             let node = &self.nodes[node_id];
-            if damage.is_empty()
-                && !node.has_damaged_descendants()
-                && !node.is_anonymous()
-                && !is_shadow_root
-            {
+            if damage.is_empty() && !node.has_damaged_descendants() && !node.is_anonymous() {
                 return RestyleDamage::empty();
             }
         }
 
+        // https://drafts.csswg.org/css-scoping-1/#flattening
         let mut damage_from_children = RestyleDamage::empty();
-        let children = std::mem::take(&mut self.nodes[node_id].children);
-        for child in children.iter() {
-            damage_from_children |= self.propagate_damage_flags(*child);
-        }
-        let shadow_root = self.nodes[node_id]
-            .element_data()
-            .and_then(|element| element.shadow_root);
-        if let Some(shadow_root) = shadow_root {
-            damage_from_children |= self.propagate_damage_flags(shadow_root);
+        let children = self.nodes[node_id].flat_children().into_owned();
+        for child in children {
+            damage_from_children |= self.propagate_damage_flags(child);
         }
         if let Some(before_id) = self.nodes[node_id].before() {
             damage_from_children |= self.propagate_damage_flags(before_id);
         }
         if let Some(after_id) = self.nodes[node_id].after() {
             damage_from_children |= self.propagate_damage_flags(after_id);
-        }
-
-        // A shadow root has no box of its own; its children's damage reaches
-        // the host through `CONSTRUCT_BOX`, which the host consumes when it
-        // rebuilds its flat children.
-        if is_shadow_root {
-            self.nodes[node_id].children = children;
-            return damage_from_children;
         }
 
         // A child's `order` changed: this container re-collects (and so re-sorts)
@@ -134,9 +109,6 @@ impl BaseDocument {
             );
         damage_from_children.remove(REORDER_CHILDREN);
         damage |= damage_from_children;
-
-        // Put children back
-        self.nodes[node_id].children = children;
 
         if damage.contains(CONSTRUCT_BOX) {
             damage.insert(RestyleDamage::RELAYOUT);
