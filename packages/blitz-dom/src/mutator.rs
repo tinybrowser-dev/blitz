@@ -1114,6 +1114,9 @@ impl DocumentMutator<'_> {
         let parent = &mut self.doc.nodes[node_id];
         let parent_is_in_doc = parent.flags.is_in_document();
         let children = mem::take(&mut parent.children);
+        if !children.is_empty() {
+            parent.insert_damage(ALL_DAMAGE);
+        }
         self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
 
         if parent_is_in_doc {
@@ -3041,6 +3044,41 @@ mod test {
         fn request_redraw(&self) {
             self.redraw_requests.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn remove_and_drop_all_children_damages_the_parent() {
+        use style::selector_parser::RestyleDamage;
+
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let root_id = document.root_node().id;
+        let (parent_id, _child_id) = {
+            let mut mutator = document.mutate();
+            let parent_id = mutator.create_element(qual_name!("div"), vec![]);
+            let child_id = mutator.create_element(qual_name!("span"), vec![]);
+            mutator.append_children(root_id, &[parent_id]);
+            mutator.append_children(parent_id, &[child_id]);
+            (parent_id, child_id)
+        };
+
+        document.resolve(0.0);
+        assert_eq!(
+            document.nodes[parent_id].damage(),
+            Some(RestyleDamage::empty()),
+            "resolve clears the initial damage"
+        );
+        {
+            let mut mutator = document.mutate();
+            mutator.remove_and_drop_all_children(parent_id);
+        }
+
+        let damage = document.nodes[parent_id]
+            .damage()
+            .expect("the parent is an element");
+        assert!(
+            damage.contains(super::ALL_DAMAGE),
+            "dropping all children must rebuild the parent's paint tree: {damage:?}"
+        );
     }
 
     #[test]
