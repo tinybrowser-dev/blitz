@@ -572,15 +572,14 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
             ));
         }
 
-        // `body` carries four legacy margin attributes, as pixel lengths:
-        // marginwidth and marginheight set both sides of an axis, and
-        // leftmargin and topmargin set one side each.
+        // `body` carries four legacy margin attributes, as pixel lengths.
         //
         // There is deliberately no `rightmargin` or `bottommargin`. They
         // look like the obvious counterparts to the two that exist, but
         // the spec does not define them and browsers ignore them in both
         // standards and quirks mode -- body-margin-3a/3b assert exactly
         // that.
+        // https://html.spec.whatwg.org/multipage/rendering.html#the-page — each attribute maps to both sides of its axis, and the first attribute that exists wins; Firefox maps leftmargin and topmargin to one side each, while the spec and Chromium map both.
         if *tag == local_name!("body") {
             // Matched as strings: these are not in the static atom set,
             // so `local_name!` will not compile for them.
@@ -597,14 +596,14 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
                         hints.extend(apply_to_all!(margin => MarginTop, MarginBottom));
                     }
                 }
-                "leftmargin" => {
+                "leftmargin" if !elem.has_attr(local_name!("marginwidth")) => {
                     if let Some(margin) = margin() {
-                        hints.push(PropertyDeclaration::MarginLeft(margin));
+                        hints.extend(apply_to_all!(margin => MarginLeft, MarginRight));
                     }
                 }
-                "topmargin" => {
+                "topmargin" if !elem.has_attr(local_name!("marginheight")) => {
                     if let Some(margin) = margin() {
-                        hints.push(PropertyDeclaration::MarginTop(margin));
+                        hints.extend(apply_to_all!(margin => MarginTop, MarginBottom));
                     }
                 }
                 _ => {}
