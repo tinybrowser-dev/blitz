@@ -58,6 +58,11 @@ pub(crate) struct CssomSheetRecord {
     /// never loads an `@import`
     /// (<https://drafts.csswg.org/cssom/#dom-cssstylesheet-cssstylesheet>).
     pub constructable: bool,
+    /// Whether script has a `CSSStyleSheet` for this sheet. An owner's
+    /// replaced or removed sheet must outlive its owner only when script can
+    /// still reach it
+    /// (<https://drafts.csswg.org/cssom/#remove-a-css-style-sheet>).
+    pub held_by_script: bool,
 }
 
 /// Errors from CSSOM mutation operations, mirroring the `DOMException` names
@@ -382,6 +387,17 @@ impl BaseDocument {
         self.node_cssom_sheet.get(&node_id).copied()
     }
 
+    /// The live CSSOM sheet id for `node_id`, marked as held by script so the
+    /// sheet stays addressable after `node_id` replaces or drops it
+    /// (<https://drafts.csswg.org/cssom/#associated-css-style-sheet>).
+    pub fn hold_node_cssom_sheet_for_script(&mut self, node_id: NodeId) -> Option<u64> {
+        let id = self.node_cssom_sheet.get(&node_id).copied()?;
+        if let Some(record) = self.cssom_sheets.get_mut(&id) {
+            record.held_by_script = true;
+        }
+        Some(id)
+    }
+
     /// `Some(flag)` when `sheet_id` still names a sheet. `None` when it does not.
     pub fn cssom_sheet_origin_clean(&self, sheet_id: u64) -> Option<bool> {
         self.cssom_sheets
@@ -602,6 +618,7 @@ impl BaseDocument {
                 shadow_roots: Vec::new(),
                 owner: None,
                 constructable: false,
+                held_by_script: false,
             },
         );
         self.imported_cssom_sheets.push((sheet.0.clone(), id));
@@ -710,6 +727,7 @@ impl BaseDocument {
                 shadow_roots: Vec::new(),
                 owner: None,
                 constructable: true,
+                held_by_script: true,
             },
         );
         id

@@ -2118,8 +2118,8 @@ impl BaseDocument {
     }
 
     /// Keeps a CSSOM handle for `stylesheet` and makes it the owner's live sheet.
-    /// The previous handle stays in `cssom_sheets` so an already-returned
-    /// `CSSStyleSheet` still addresses the old rules
+    /// The previous handle stays in `cssom_sheets` only while script holds a
+    /// `CSSStyleSheet` for it, so that object still addresses the old rules
     /// (<https://drafts.csswg.org/cssom/#concept-css-style-sheet>).
     pub(crate) fn retain_cssom_sheet(
         &mut self,
@@ -2130,9 +2130,7 @@ impl BaseDocument {
         let id = self.next_cssom_sheet;
         self.next_cssom_sheet = self.next_cssom_sheet.saturating_add(1);
         if let Some(previous) = self.node_cssom_sheet.insert(node_id, id) {
-            if let Some(old) = self.cssom_sheets.get_mut(&previous) {
-                old.live = false;
-            }
+            self.retire_cssom_sheet(previous);
         }
         self.cssom_sheets.insert(
             id,
@@ -2143,6 +2141,7 @@ impl BaseDocument {
                 shadow_roots: Vec::new(),
                 owner: Some(node_id),
                 constructable: false,
+                held_by_script: false,
             },
         );
         id
@@ -2158,15 +2157,34 @@ impl BaseDocument {
         }
     }
 
-    /// Drops the live association but keeps the sheet object for CSSOM.
+    /// Drops the live association, keeping the sheet object for CSSOM only
+    /// while script holds it.
     pub(crate) fn detach_cssom_sheet(&mut self, node_id: NodeId) {
         let Some(id) = self.node_cssom_sheet.remove(&node_id) else {
             return;
         };
         self.forget_sheet_font_faces(id);
+        self.retire_cssom_sheet(id);
+        if let Some(record) = self.cssom_sheets.get_mut(&id) {
+            record.shadow_roots.clear();
+        }
+    }
+
+    /// Takes a sheet its owner no longer has out of the cascade. Script that
+    /// holds the `CSSStyleSheet` still reads its rules, so only a sheet no
+    /// script reached is freed
+    /// (<https://drafts.csswg.org/cssom/#remove-a-css-style-sheet>).
+    fn retire_cssom_sheet(&mut self, id: u64) {
+        let held = self
+            .cssom_sheets
+            .get(&id)
+            .is_some_and(|record| record.held_by_script);
+        if !held {
+            self.cssom_sheets.remove(&id);
+            return;
+        }
         if let Some(record) = self.cssom_sheets.get_mut(&id) {
             record.live = false;
-            record.shadow_roots.clear();
         }
     }
 
@@ -6635,6 +6653,57 @@ mod cascade_position_tests {
             text_color(&doc, red),
             "the moved sheet wins after the move"
         );
+    }
+
+    // https://drafts.csswg.org/cssom/#remove-a-css-style-sheet
+    #[test]
+    fn a_replaced_sheet_is_kept_only_while_script_holds_it() {
+        let mut doc = document();
+        let root = doc.root_node().id;
+        let style = {
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html"), vec![]);
+            let body = mutator.create_element(qual_name!("body"), vec![]);
+            let style = mutator.create_element(qual_name!("style"), vec![]);
+            mutator.append_children(body, &[style]);
+            mutator.append_children(html, &[body]);
+            mutator.append_children(root, &[html]);
+            style
+        };
+        for rule in ["a {}", "b {}", "i {}"] {
+            let mut mutator = doc.mutate();
+            let text = mutator.create_text_node(rule);
+            mutator.append_children(style, &[text]);
+        }
+        doc.resolve(0.0);
+        assert_eq!(
+            doc.cssom_sheets.len(),
+            1,
+            "sheets no script reached are freed when the text changes"
+        );
+        let held = doc.hold_node_cssom_sheet_for_script(style).unwrap();
+        {
+            let mut mutator = doc.mutate();
+            let text = mutator.create_text_node("u {}");
+            mutator.append_children(style, &[text]);
+        }
+        doc.resolve(0.0);
+        let current = doc.node_cssom_sheet_id(style).unwrap();
+        assert_ne!(current, held);
+        assert_eq!(
+            doc.cssom_sheets.len(),
+            2,
+            "the sheet script holds outlives its replacement"
+        );
+        assert!(!doc.cssom_sheets[&held].live);
+        doc.mutate().remove_node(style);
+        doc.resolve(0.0);
+        assert_eq!(doc.node_cssom_sheet_id(style), None);
+        assert!(
+            !doc.cssom_sheets.contains_key(&current),
+            "removing the owner frees the sheet no script reached"
+        );
+        assert!(doc.cssom_sheets.contains_key(&held));
     }
 
     #[test]
