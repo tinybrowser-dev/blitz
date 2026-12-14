@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 
 use blitz_dom::node::Attribute;
-use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId};
+use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, local_name};
 use html5ever::{
     QualName,
     tendril::{StrTendril, TendrilSink},
@@ -59,6 +59,10 @@ impl HtmlParserProvider for HtmlProvider {
 pub trait DocMutator {
     fn with_mutator<R>(&self, f: impl FnOnce(&mut DocumentMutator<'_>) -> R) -> R;
 
+    fn with_document<R>(&self, f: impl FnOnce(&blitz_dom::BaseDocument) -> R) -> R {
+        self.with_mutator(|mutr| f(mutr.doc))
+    }
+
     // https://github.com/servo/html5ever/blob/main/markup5ever/interface/tree_builder.rs — `TreeSink::elem_name` returns a borrow tied to `&self`, so a handle whose names live behind a `RefCell` stages the name and lends it for the call.
     fn with_elem_name(&self, id: NodeId) -> Ref<'_, QualName>;
 
@@ -84,6 +88,10 @@ impl<'m, 'doc> BorrowedMutator<'m, 'doc> {
 impl DocMutator for BorrowedMutator<'_, '_> {
     fn with_mutator<R>(&self, f: impl FnOnce(&mut DocumentMutator<'_>) -> R) -> R {
         f(&mut *self.mutator.borrow_mut())
+    }
+
+    fn with_document<R>(&self, f: impl FnOnce(&blitz_dom::BaseDocument) -> R) -> R {
+        f(self.mutator.borrow().doc)
     }
 
     fn with_elem_name(&self, id: NodeId) -> Ref<'_, QualName> {
@@ -154,12 +162,13 @@ impl<H: DocMutator> DocumentHtmlParser<H> {
 
     /// Whether the document already has a document element child.
     fn document_has_element(&self) -> bool {
-        self.document_mutator.with_mutator(|mutr| {
-            let root = mutr.doc.root_node().id;
-            mutr.child_ids(root).iter().any(|child| {
-                mutr.doc
-                    .get_node(*child)
-                    .is_some_and(|node| node.data.downcast_element().is_some())
+        self.document_mutator.with_document(|doc| {
+            let root = doc.root_node().id;
+            doc.get_node(root).is_some_and(|node| {
+                node.children.iter().any(|child| {
+                    doc.get_node(*child)
+                        .is_some_and(|node| node.data.downcast_element().is_some())
+                })
             })
         })
     }
@@ -167,12 +176,14 @@ impl<H: DocMutator> DocumentHtmlParser<H> {
     /// Whether the document already has a doctype child: DOM permits at most
     /// one (<https://dom.spec.whatwg.org/#concept-node-ensure-pre-insert-validity>).
     fn document_has_doctype(&self) -> bool {
-        self.document_mutator.with_mutator(|mutr| {
-            let root = mutr.doc.root_node().id;
-            mutr.child_ids(root).iter().any(|child| {
-                mutr.doc
-                    .get_node(*child)
-                    .is_some_and(|node| matches!(node.data, blitz_dom::NodeData::Doctype { .. }))
+        self.document_mutator.with_document(|doc| {
+            let root = doc.root_node().id;
+            doc.get_node(root).is_some_and(|node| {
+                node.children.iter().any(|child| {
+                    doc.get_node(*child).is_some_and(|node| {
+                        matches!(node.data, blitz_dom::NodeData::Doctype { .. })
+                    })
+                })
             })
         })
     }
@@ -319,7 +330,7 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
 
     fn get_document(&self) -> Self::Handle {
         self.document_mutator
-            .with_mutator(|mutr| mutr.doc.root_node().id)
+            .with_document(|doc| doc.root_node().id)
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {
@@ -363,30 +374,33 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
     }
 
     fn append(&self, parent_id: &Self::Handle, child: NodeOrText<Self::Handle>) {
-        let document = self.get_document();
-        let inserted = self.document_mutator.with_mutator(|mutr| match child {
-            NodeOrText::AppendNode(id) => {
-                if id == document {
-                    return None;
+        // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — the `_parsing` mutations defer `<style>` recording to `pop`, so streaming text chunks do not reparse partial CSS.
+        let inserted = self.document_mutator.with_mutator(|mutr| {
+            let document = mutr.doc.root_node().id;
+            match child {
+                NodeOrText::AppendNode(id) => {
+                    if id == document {
+                        return None;
+                    }
+                    mutr.append_children_parsing(*parent_id, &[id]);
+                    Some(id)
                 }
-                mutr.append_children(*parent_id, &[id]);
-                Some(id)
-            }
-            // If content to append is text, first attempt to append it to the last child of parent.
-            // Else create a new text node and append it to the parent
-            NodeOrText::AppendText(text) => {
-                let last_child_id = mutr.last_child_id(*parent_id);
-                let has_appended = if let Some(id) = last_child_id {
-                    mutr.append_text_to_node(id, &text).is_ok()
-                } else {
-                    false
-                };
-                if has_appended {
-                    None
-                } else {
-                    let new_child_id = mutr.create_text_node(&text);
-                    mutr.append_children(*parent_id, &[new_child_id]);
-                    Some(new_child_id)
+                // If content to append is text, first attempt to append it to the last child of parent.
+                // Else create a new text node and append it to the parent
+                NodeOrText::AppendText(text) => {
+                    let last_child_id = mutr.last_child_id(*parent_id);
+                    let has_appended = if let Some(id) = last_child_id {
+                        mutr.append_text_to_node_parsing(id, &text).is_ok()
+                    } else {
+                        false
+                    };
+                    if has_appended {
+                        None
+                    } else {
+                        let new_child_id = mutr.create_text_node(&text);
+                        mutr.append_children_parsing(*parent_id, &[new_child_id]);
+                        Some(new_child_id)
+                    }
                 }
             }
         });
@@ -399,30 +413,33 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
     // Note: The tree builder promises we won't have a text node after the insertion point.
     // https://github.com/servo/html5ever/blob/main/rcdom/lib.rs#L338
     fn append_before_sibling(&self, sibling_id: &Self::Handle, new_node: NodeOrText<Self::Handle>) {
-        let document = self.get_document();
-        let inserted = self.document_mutator.with_mutator(|mutr| match new_node {
-            NodeOrText::AppendNode(id) => {
-                if id == document {
-                    return None;
+        // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — the `_parsing` mutations defer `<style>` recording to `pop`, so streaming text chunks do not reparse partial CSS.
+        let inserted = self.document_mutator.with_mutator(|mutr| {
+            let document = mutr.doc.root_node().id;
+            match new_node {
+                NodeOrText::AppendNode(id) => {
+                    if id == document {
+                        return None;
+                    }
+                    mutr.insert_nodes_before_parsing(*sibling_id, &[id]);
+                    Some(id)
                 }
-                mutr.insert_nodes_before(*sibling_id, &[id]);
-                Some(id)
-            }
-            // If content to append is text, first attempt to append it to the node before sibling_node
-            // Else create a new text node and insert it before sibling_node
-            NodeOrText::AppendText(text) => {
-                let previous_sibling_id = mutr.previous_sibling_id(*sibling_id);
-                let has_appended = if let Some(id) = previous_sibling_id {
-                    mutr.append_text_to_node(id, &text).is_ok()
-                } else {
-                    false
-                };
-                if has_appended {
-                    None
-                } else {
-                    let new_child_id = mutr.create_text_node(&text);
-                    mutr.insert_nodes_before(*sibling_id, &[new_child_id]);
-                    Some(new_child_id)
+                // If content to append is text, first attempt to append it to the node before sibling_node
+                // Else create a new text node and insert it before sibling_node
+                NodeOrText::AppendText(text) => {
+                    let previous_sibling_id = mutr.previous_sibling_id(*sibling_id);
+                    let has_appended = if let Some(id) = previous_sibling_id {
+                        mutr.append_text_to_node_parsing(id, &text).is_ok()
+                    } else {
+                        false
+                    };
+                    if has_appended {
+                        None
+                    } else {
+                        let new_child_id = mutr.create_text_node(&text);
+                        mutr.insert_nodes_before_parsing(*sibling_id, &[new_child_id]);
+                        Some(new_child_id)
+                    }
                 }
             }
         });
@@ -438,10 +455,10 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
         prev_element: &Self::Handle,
         child: NodeOrText<Self::Handle>,
     ) {
-        if self
-            .document_mutator
-            .with_mutator(|mutr| mutr.node_has_parent(*element))
-        {
+        if self.document_mutator.with_document(|doc| {
+            doc.get_node(*element)
+                .is_some_and(|node| node.parent.is_some())
+        }) {
             self.append_before_sibling(element, child);
         } else {
             self.append(prev_element, child);
@@ -463,11 +480,28 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
             debug_assert!(false, "second doctype ignored");
             return;
         }
-        let document = self.get_document();
         self.document_mutator.with_mutator(|mutr| {
+            let document = mutr.doc.root_node().id;
             let doctype = mutr.create_doctype_node(&name, &public_id, &system_id);
             mutr.append_children(document, &[doctype]);
         });
+    }
+
+    // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — "Update a style block" when the `<style>` element is popped off the stack of open elements (also at EOF, when html5ever drains that stack).
+    fn pop(&self, elem: &Self::Handle) {
+        let is_style = self.document_mutator.with_document(|doc| {
+            doc.get_node(*elem).is_some_and(|node| {
+                node.flags.is_in_document()
+                    && node
+                        .data
+                        .downcast_element()
+                        .is_some_and(|e| e.name.local == local_name!("style"))
+            })
+        });
+        if is_style {
+            self.document_mutator
+                .with_mutator(|mutr| mutr.record_style_node(*elem));
+        }
     }
 
     fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {

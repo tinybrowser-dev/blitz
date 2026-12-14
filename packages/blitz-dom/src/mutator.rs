@@ -91,6 +91,9 @@ pub struct DocumentMutator<'doc> {
     style_nodes: HashSet<NodeId>,
     form_nodes: HashSet<NodeId>,
 
+    // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — while the HTML parser streams text into a `<style>` element, its sheet is processed only when the element is popped, so `style` recording is deferred for the duration of one parser callback.
+    defer_style_processing: bool,
+
     /// Whether an element/attribute that affect animation status has been seen
     recompute_is_animating: bool,
 
@@ -124,6 +127,7 @@ impl DocumentMutator<'_> {
             title_node: None,
             style_nodes: HashSet::new(),
             form_nodes: HashSet::new(),
+            defer_style_processing: false,
             recompute_is_animating: false,
             mutations_occurred: false,
             #[cfg(feature = "autofocus")]
@@ -470,11 +474,47 @@ impl DocumentMutator<'_> {
                     self.note_placeholder_shown(parent_id);
                     self.doc.nodes[parent_id].insert_damage(ALL_DAMAGE);
                 }
-                // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — streaming parsing appends CSS in later chunks, so reconsider the parent on every text change.
+                // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element
                 self.maybe_record_node(parent_id);
                 Ok(())
             }
             None => Err(AppendTextErr::NotTextNode),
+        }
+    }
+
+    /// Runs `f` with `<style>` recording deferred, restoring the previous setting afterwards, so a nested parsing mutation cannot clear an outer one.
+    fn with_deferred_style_processing<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was_deferring = self.defer_style_processing;
+        self.defer_style_processing = true;
+        let result = f(self);
+        self.defer_style_processing = was_deferring;
+        result
+    }
+
+    /// Like [`Self::append_text_to_node`], but does not record a `<style>` parent: the HTML parser records the element on pop instead (see [`Self::record_style_node`]).
+    ///
+    /// https://html.spec.whatwg.org/multipage/semantics.html#the-style-element
+    pub fn append_text_to_node_parsing(
+        &mut self,
+        node_id: NodeId,
+        text: &str,
+    ) -> Result<(), AppendTextErr> {
+        self.with_deferred_style_processing(|mutr| mutr.append_text_to_node(node_id, text))
+    }
+
+    /// Records a `<style>` element for [`Self::flush`], bypassing deferred recording: the parser calls this when the element is popped off the stack of open elements.
+    ///
+    /// https://html.spec.whatwg.org/multipage/semantics.html#the-style-element
+    pub fn record_style_node(&mut self, node_id: NodeId) {
+        let is_style = self.doc.get_node(node_id).is_some_and(|node| {
+            node.flags.is_in_document()
+                && node
+                    .data
+                    .downcast_element()
+                    .is_some_and(|elem| elem.name.local == local_name!("style"))
+        });
+        if is_style {
+            self.style_nodes.insert(node_id);
         }
     }
 
@@ -1054,10 +1094,14 @@ impl DocumentMutator<'_> {
         // Update child_idx values
         if let Some(parent_id) = node.parent.take() {
             self.mutations_occurred |= node_is_in_document;
-            let parent = &mut self.doc.nodes[parent_id];
-            parent.insert_damage(ALL_DAMAGE);
-            let index = parent.index_of_child(node_id).unwrap_or(0);
-            parent.children.retain(|id| *id != node_id);
+            let index = {
+                let parent = &mut self.doc.nodes[parent_id];
+                parent.insert_damage(ALL_DAMAGE);
+                let index = parent.index_of_child(node_id).unwrap_or(0);
+                parent.children.retain(|id| *id != node_id);
+                index
+            };
+            self.doc.renumber_children_from(parent_id, index);
             if node_is_in_document {
                 self.restyle_for_child_list_change(parent_id, index..index);
                 devtools!(
@@ -1089,11 +1133,15 @@ impl DocumentMutator<'_> {
 
         // Update child_idx values
         if let Some(parent_id) = node.as_ref().and_then(|node| node.parent) {
-            let parent = &mut self.doc.nodes[parent_id];
-            parent.insert_damage(ALL_DAMAGE);
-            let parent_is_in_doc = parent.flags.is_in_document();
-            let index = parent.index_of_child(node_id).unwrap_or(0);
-            parent.children.retain(|id| *id != node_id);
+            let (parent_is_in_doc, index) = {
+                let parent = &mut self.doc.nodes[parent_id];
+                parent.insert_damage(ALL_DAMAGE);
+                let parent_is_in_doc = parent.flags.is_in_document();
+                let index = parent.index_of_child(node_id).unwrap_or(0);
+                parent.children.retain(|id| *id != node_id);
+                (parent_is_in_doc, index)
+            };
+            self.doc.renumber_children_from(parent_id, index);
 
             if parent_is_in_doc {
                 self.restyle_for_child_list_change(parent_id, index..index);
@@ -1125,6 +1173,7 @@ impl DocumentMutator<'_> {
 
         for child_id in children {
             self.process_removed_subtree(child_id);
+            self.doc.nodes[child_id].child_idx = 0;
             let _ = self.doc.drop_node_ignoring_parent(child_id);
             if parent_is_in_doc {
                 devtools!(
@@ -1304,6 +1353,13 @@ impl DocumentMutator<'_> {
         });
     }
 
+    /// Like [`Self::append_children`], but does not record a `<style>` parent (nor a `<style>` child being inserted): the HTML parser records the element on pop instead (see [`Self::record_style_node`]).
+    ///
+    /// https://html.spec.whatwg.org/multipage/semantics.html#the-style-element
+    pub fn append_children_parsing(&mut self, parent_id: NodeId, child_ids: &[NodeId]) {
+        self.with_deferred_style_processing(|mutr| mutr.append_children(parent_id, child_ids))
+    }
+
     pub fn insert_nodes_before(&mut self, anchor_node_id: NodeId, new_node_ids: &[NodeId]) {
         let parent_id = self.doc.nodes[anchor_node_id].parent.unwrap();
         self.add_children_to_parent(parent_id, new_node_ids, &|parent, child_ids| {
@@ -1313,6 +1369,15 @@ impl DocumentMutator<'_> {
                 .splice(node_child_idx..node_child_idx, child_ids.iter().copied());
             node_child_idx
         });
+    }
+
+    /// Like [`Self::insert_nodes_before`], but does not record a `<style>` parent (nor a `<style>` child being inserted): the HTML parser records the element on pop instead (see [`Self::record_style_node`]).
+    ///
+    /// https://html.spec.whatwg.org/multipage/semantics.html#the-style-element
+    pub fn insert_nodes_before_parsing(&mut self, anchor_node_id: NodeId, new_node_ids: &[NodeId]) {
+        self.with_deferred_style_processing(|mutr| {
+            mutr.insert_nodes_before(anchor_node_id, new_node_ids)
+        })
     }
 
     fn add_children_to_parent(
@@ -1348,10 +1413,14 @@ impl DocumentMutator<'_> {
                 continue;
             };
 
-            let old_parent = &mut self.doc.nodes[old_parent_id];
-            old_parent.insert_damage(ALL_DAMAGE);
-            let index = old_parent.index_of_child(child_id).unwrap_or(0);
-            old_parent.children.retain(|id| *id != child_id);
+            let index = {
+                let old_parent = &mut self.doc.nodes[old_parent_id];
+                old_parent.insert_damage(ALL_DAMAGE);
+                let index = old_parent.index_of_child(child_id).unwrap_or(0);
+                old_parent.children.retain(|id| *id != child_id);
+                index
+            };
+            self.doc.renumber_children_from(old_parent_id, index);
 
             if child_was_in_doc {
                 self.restyle_for_child_list_change(old_parent_id, index..index);
@@ -1371,9 +1440,12 @@ impl DocumentMutator<'_> {
             self.note_placeholder_shown(old_parent_id);
         }
 
-        let new_parent = &mut self.doc.nodes[parent_id];
-        new_parent.insert_damage(ALL_DAMAGE);
-        let index = insert_children_fn(new_parent, child_ids);
+        let index = {
+            let new_parent = &mut self.doc.nodes[parent_id];
+            new_parent.insert_damage(ALL_DAMAGE);
+            insert_children_fn(new_parent, child_ids)
+        };
+        self.doc.renumber_children_from(parent_id, index);
 
         if new_parent_is_in_document {
             self.restyle_for_child_list_change(parent_id, index..index + child_ids.len());
@@ -1799,7 +1871,8 @@ impl<'doc> DocumentMutator<'doc> {
             let tag = element.name.local.as_ref();
             match tag {
                 "title" if !in_shadow => self.title_node = Some(node_id),
-                "style" => {
+                // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — while parsing, the sheet is recorded on pop instead (see `record_style_node`).
+                "style" if !self.defer_style_processing => {
                     self.style_nodes.insert(node_id);
                 }
                 _ if has_custom_widget => {}
@@ -1995,6 +2068,8 @@ impl<'doc> DocumentMutator<'doc> {
                 .children
                 .retain(|id| *id != node_id);
             self.doc.nodes[old_parent].insert_damage(ALL_DAMAGE);
+            self.doc
+                .renumber_children_from(old_parent, old_index.unwrap_or(0));
         }
         let index = {
             let parent = &mut self.doc.nodes[parent_id];
@@ -2016,6 +2091,7 @@ impl<'doc> DocumentMutator<'doc> {
                 }
             }
         };
+        self.doc.renumber_children_from(parent_id, index);
         self.doc.nodes[node_id].parent = Some(parent_id);
         self.doc.nodes[node_id].insert_damage(ALL_DAMAGE);
         self.doc.nodes[node_id].mark_ancestors_dirty();
@@ -2070,7 +2146,10 @@ impl<'doc> DocumentMutator<'doc> {
             // A `<style>` element applies only while it is in the document; a
             // text change on a detached one must not attach a sheet
             // (<https://html.spec.whatwg.org/multipage/semantics.html#the-style-element>).
-            "style" if self.doc.nodes[node_id].flags.is_in_document() => {
+            "style"
+                if !self.defer_style_processing
+                    && self.doc.nodes[node_id].flags.is_in_document() =>
+            {
                 self.style_nodes.insert(node_id);
             }
             _ => {}

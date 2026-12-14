@@ -1842,6 +1842,14 @@ impl BaseDocument {
         self.create_node(data)
     }
 
+    pub(crate) fn renumber_children_from(&mut self, parent_id: NodeId, start: usize) {
+        let children_len = self.nodes[parent_id].children.len();
+        for idx in start..children_len {
+            let child = self.nodes[parent_id].children[idx];
+            self.nodes[child].child_idx = idx;
+        }
+    }
+
     pub fn deep_clone_node(&mut self, node_id: NodeId) -> NodeId {
         // Load existing node
         let node = &self.nodes[node_id];
@@ -1903,6 +1911,7 @@ impl BaseDocument {
             self.nodes[child_id].parent = Some(new_node_id);
         }
         self.nodes[new_node_id].children = new_children;
+        self.renumber_children_from(new_node_id, 0);
 
         new_node_id
     }
@@ -1932,8 +1941,13 @@ impl BaseDocument {
 
         // Update child_idx values
         if let Some(parent_id) = node.as_ref().and_then(|node| node.parent) {
-            let parent = &mut self.nodes[parent_id];
-            parent.children.retain(|id| *id != node_id);
+            let index = {
+                let parent = &mut self.nodes[parent_id];
+                let index = parent.index_of_child(node_id).unwrap_or(0);
+                parent.children.retain(|id| *id != node_id);
+                index
+            };
+            self.renumber_children_from(parent_id, index);
         }
 
         node
@@ -2711,25 +2725,23 @@ impl BaseDocument {
     /// (<https://drafts.csswg.org/css-fonts-4/#font-face-rule-processing>).
     /// Runs after box construction so `::before`/`::after` text nodes exist.
     pub(crate) fn load_used_font_faces(&mut self) {
-        if !self
-            .font_faces
-            .iter()
-            .any(|face| !face.started && !face.failed)
-        {
-            return;
-        }
-
         use crate::font_face_match::UsedFace;
         use style::values::computed::font::SingleFontFamily;
 
-        /// The codepoints one computed font combination renders.
-        struct UsedFont {
-            family: String,
-            face: UsedFace,
-            codepoints: HashSet<char>,
+        // `FontFaceRecord::family` is already lowercased (see `queue_font_face`).
+        let mut unstarted_families: HashSet<&str> = HashSet::new();
+        for face in &self.font_faces {
+            if !face.started && !face.failed {
+                unstarted_families.insert(face.family.as_str());
+            }
+        }
+        if unstarted_families.is_empty() {
+            return;
         }
 
-        let mut used: Vec<UsedFont> = Vec::new();
+        // `UsedFace` derives neither `Eq` nor `Hash` (its fields wrap floats),
+        // so runs are grouped by family in a map and matched within the family.
+        let mut used: HashMap<&str, Vec<(UsedFace, HashSet<char>)>> = HashMap::new();
         for (_, node) in self.nodes.iter() {
             // A text node is styled by its parent; an input carries its own
             // text, which no child text node mirrors.
@@ -2748,8 +2760,45 @@ impl BaseDocument {
                 }
                 _ => continue,
             };
-            let characters: HashSet<char> = content.chars().collect();
-            if characters.is_empty() {
+            if content.is_empty() {
+                continue;
+            }
+            let Some(styles) = self
+                .nodes
+                .get(style_node_id)
+                .and_then(|node| node.primary_styles())
+            else {
+                continue;
+            };
+            let font = styles.get_font();
+            let face = UsedFace {
+                style: font.font_style,
+                weight: font.font_weight,
+                width: font.font_width,
+            };
+            if matches!(
+                self.nodes[style_node_id].taffy_display(),
+                taffy::Display::None
+            ) {
+                continue;
+            }
+            let mut matching: SmallVec<[&str; 4]> = SmallVec::new();
+            for family in font.font_family.families.iter() {
+                let SingleFontFamily::FamilyName(name) = family else {
+                    continue;
+                };
+                let name = name.name.as_str();
+                let Some(&unstarted) = unstarted_families
+                    .iter()
+                    .find(|unstarted| name.eq_ignore_ascii_case(**unstarted))
+                else {
+                    continue;
+                };
+                if !matching.contains(&unstarted) {
+                    matching.push(unstarted);
+                }
+            }
+            if matching.is_empty() {
                 continue;
             }
             // Text inside a `display: none` subtree is not rendered, so it
@@ -2770,69 +2819,51 @@ impl BaseDocument {
             if !displayed {
                 continue;
             }
-            let Some(styles) = self
-                .nodes
-                .get(style_node_id)
-                .and_then(|node| node.primary_styles())
-            else {
-                continue;
-            };
-            let font = styles.get_font();
-            let face = UsedFace {
-                style: font.font_style,
-                weight: font.font_weight,
-                width: font.font_width,
-            };
-            for family in font.font_family.families.iter() {
-                let SingleFontFamily::FamilyName(name) = family else {
-                    continue;
-                };
-                let family = name.name.to_ascii_lowercase().to_string();
-                match used
-                    .iter_mut()
-                    .find(|run| run.family == family && run.face == face)
-                {
-                    Some(run) => run.codepoints.extend(characters.iter().copied()),
-                    None => used.push(UsedFont {
-                        family,
-                        face,
-                        codepoints: characters.clone(),
-                    }),
+            for family in matching {
+                let runs = used.entry(family).or_default();
+                match runs.iter_mut().find(|run| run.0 == face) {
+                    Some((_, codepoints)) => codepoints.extend(content.chars()),
+                    None => runs.push((face, content.chars().collect())),
                 }
             }
         }
+        if used.is_empty() {
+            return;
+        }
 
         // Font matching needs the whole family, including faces whose fetch
-        // already started, so collect the family once per record.
-        let mut ready: Vec<usize> = Vec::new();
+        // already started, so group the non-failed faces by family once.
+        let mut family_faces: HashMap<&str, Vec<usize>> = HashMap::new();
         for (index, face) in self.font_faces.iter().enumerate() {
-            if face.started || face.failed {
-                continue;
+            if !face.failed {
+                family_faces
+                    .entry(face.family.as_str())
+                    .or_default()
+                    .push(index);
             }
-            let family: Vec<usize> = self
-                .font_faces
-                .iter()
-                .enumerate()
-                .filter(|(_, candidate)| !candidate.failed && candidate.family == face.family)
-                .map(|(index, _)| index)
-                .collect();
-            let descriptors: Vec<_> = family
+        }
+
+        let mut ready: Vec<usize> = Vec::new();
+        for (family_name, runs) in &used {
+            let Some(faces) = family_faces.get(*family_name) else {
+                continue;
+            };
+            let descriptors: Vec<_> = faces
                 .iter()
                 .map(|&index| self.font_faces[index].descriptors.clone())
                 .collect();
-            let selected = used
-                .iter()
-                .filter(|run| run.family == face.family)
-                .any(|run| {
-                    crate::font_face_match::matching_faces(&descriptors, run.face)
-                        .iter()
-                        .any(|&position| family[position] == index)
-                        && face.covers_any(&run.codepoints)
-                });
-            if selected {
-                ready.push(index);
+            for (run_face, codepoints) in runs {
+                for position in crate::font_face_match::matching_faces(&descriptors, *run_face) {
+                    let index = faces[position];
+                    let face = &self.font_faces[index];
+                    if !face.started && face.covers_any(codepoints) {
+                        ready.push(index);
+                    }
+                }
             }
         }
+        ready.sort_unstable();
+        ready.dedup();
 
         for index in ready {
             self.font_faces[index].started = true;

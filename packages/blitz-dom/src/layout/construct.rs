@@ -799,6 +799,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
             if let Some(text) = pe_content_text(pe_style) {
                 let text_node_id = doc.create_text_node(&text);
                 doc.nodes[text_node_id].parent = Some(new_node_id);
+                doc.nodes[text_node_id].child_idx = doc.nodes[new_node_id].children.len();
                 doc.nodes[new_node_id].children.push(text_node_id);
             }
 
@@ -844,13 +845,18 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
                 (None, Some(new_text)) => {
                     let text_node_id = doc.create_text_node(&new_text);
                     doc.nodes[text_node_id].parent = Some(pe_node_id);
+                    doc.nodes[text_node_id].child_idx = doc.nodes[pe_node_id].children.len();
                     doc.nodes[pe_node_id].children.push(text_node_id);
                     doc.nodes[node_id].insert_damage(ALL_DAMAGE);
                 }
                 (Some(text_node_id), None) => {
+                    let index = doc.nodes[pe_node_id]
+                        .index_of_child(text_node_id)
+                        .unwrap_or(0);
                     doc.nodes[pe_node_id]
                         .children
                         .retain(|&child_id| child_id != text_node_id);
+                    doc.renumber_children_from(pe_node_id, index);
                     doc.remove_node_from_tree(text_node_id);
                     doc.nodes[node_id].insert_damage(ALL_DAMAGE);
                 }

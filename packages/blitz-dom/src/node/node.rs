@@ -101,6 +101,7 @@ pub struct Node {
     pub(crate) stylo_token: u32,
     /// Our parent's ID
     pub parent: Option<NodeId>,
+    pub child_idx: usize,
     // What are our children?
     pub children: ThinVec<NodeId>,
     /// Our parent in the layout hierachy: a separate list that includes anonymous collections of inline elements
@@ -462,6 +463,7 @@ impl Node {
             #[cfg(target_pointer_width = "32")]
             stylo_token: 0,
             parent: None,
+            child_idx: 0,
             children: ThinVec::new(),
             layout_parent: Cell::new(None),
             oof_containing_block: Cell::new(None),
@@ -1351,10 +1353,21 @@ impl Node {
 
     // Get the index of the current node in the parents child list
     pub fn child_index(&self) -> Option<usize> {
-        self.tree()[self.parent?]
-            .children
-            .iter()
-            .position(|id| *id == self.id)
+        let parent = self.parent?;
+        #[cfg(debug_assertions)]
+        {
+            if let Some(position) = self.tree()[parent]
+                .children
+                .iter()
+                .position(|id| *id == self.id)
+            {
+                debug_assert_eq!(position, self.child_idx);
+            }
+        }
+        match self.tree()[parent].children.get(self.child_idx) {
+            Some(id) if *id == self.id => Some(self.child_idx),
+            _ => None,
+        }
     }
 
     // Get the nth node in the parents child list
