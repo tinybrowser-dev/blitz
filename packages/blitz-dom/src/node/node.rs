@@ -209,6 +209,16 @@ universal_accessors! {
 }
 
 impl Node {
+    // https://drafts.csswg.org/css-values-5/#tree-counting — a shadow root or document fragment has no selector-flags slot, unlike elements, anonymous blocks, and the document node.
+    #[inline]
+    pub fn try_selector_flags(&self) -> Option<&AtomicSelectorFlags> {
+        match &self.data {
+            NodeData::Element(data) | NodeData::AnonymousBlock(data) => Some(&data.selector_flags),
+            NodeData::Document(data) => Some(&data.selector_flags),
+            _ => None,
+        }
+    }
+
     /// This node's layout output state, or a shared default if layout has
     /// never written to this node.
     ///
@@ -2624,6 +2634,24 @@ impl Node {
     pub fn has_boxes(&self) -> bool {
         if !self.flags.is_in_document() {
             return false;
+        }
+        // https://drafts.csswg.org/css-scoping-1/#flat-tree — light-DOM nodes not assigned to a slot of a shadow host are not in the flat tree and generate no boxes.
+        // https://html.spec.whatwg.org/multipage/rendering.html#replaced-elements — fallback descendants of <canvas> generate no CSS boxes.
+        let mut ancestor = self;
+        while let Some(dom_parent_id) = ancestor.parent {
+            let dom_parent = self.with(dom_parent_id);
+            if let Some(elem) = dom_parent.element_data() {
+                if elem.shadow_root.is_some() && ancestor.assigned_slot_id().is_none() {
+                    return false;
+                }
+                if elem.name.local == local_name!("canvas") {
+                    return false;
+                }
+            }
+            let Some(flat_parent_id) = ancestor.flat_parent() else {
+                return false;
+            };
+            ancestor = self.with(flat_parent_id);
         }
         let mut node = self;
         loop {

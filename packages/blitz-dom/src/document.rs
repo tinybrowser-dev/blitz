@@ -4485,7 +4485,9 @@ impl BaseDocument {
         let mut pos = crate::util::Point { x: 0.0, y: 0.0 };
         let mut current = Some(node_id);
         while let Some(id) = current {
-            let node = &self.nodes[id];
+            let Some(node) = self.nodes.get(id) else {
+                break;
+            };
             pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
             pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
             current = node.containing_block();
@@ -4563,10 +4565,11 @@ impl BaseDocument {
             }
             let size = node.unrounded_layout().size;
             #[cfg(feature = "writing-mode")]
-            let size = match node.containing_block() {
-                Some(parent) if self.nodes[parent].layout_data().writing_mode.is_vertical() => {
-                    size.transpose()
-                }
+            let size = match node
+                .containing_block()
+                .and_then(|parent| self.nodes.get(parent))
+            {
+                Some(parent) if parent.layout_data().writing_mode.is_vertical() => size.transpose(),
                 _ => size,
             };
             return Some(BoundingRect {

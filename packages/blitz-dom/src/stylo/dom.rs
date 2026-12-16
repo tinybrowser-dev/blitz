@@ -389,14 +389,18 @@ impl selectors::Element for BlitzNode<'_> {
         // Handle flags that apply to the element.
         let self_flags = flags.for_self();
         if !self_flags.is_empty() {
-            self.selector_flags().insert(self_flags);
+            if let Some(slot) = self.try_selector_flags() {
+                slot.insert(self_flags);
+            }
         }
 
         // Handle flags that apply to the parent.
         let parent_flags = flags.for_parent();
         if !parent_flags.is_empty() {
             if let Some(parent) = self.parent_node() {
-                parent.selector_flags().insert(parent_flags);
+                if let Some(slot) = parent.try_selector_flags() {
+                    slot.insert(parent_flags);
+                }
             }
         }
     }

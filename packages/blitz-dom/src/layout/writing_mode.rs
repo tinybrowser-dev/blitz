@@ -544,7 +544,9 @@ impl BaseDocument {
         let mut has_vertical = false;
         let mut current = Some(node_id);
         while let Some(id) = current {
-            let node = &self.nodes[id];
+            let Some(node) = self.nodes.get(id) else {
+                break;
+            };
             pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
             pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
             has_vertical |= node.layout_data().writing_mode.is_vertical();
@@ -576,7 +578,11 @@ impl BaseDocument {
         node_id: crate::NodeId,
         root_id: Option<crate::NodeId>,
     ) -> (crate::util::Point<f32>, WritingMode, Size<f32>) {
-        let Some(placer_id) = node.containing_block().filter(|_| Some(node_id) != root_id) else {
+        let Some(placer) = node
+            .containing_block()
+            .filter(|_| Some(node_id) != root_id)
+            .and_then(|placer_id| self.nodes.get(placer_id).map(|placer| (placer_id, placer)))
+        else {
             let viewport = self.stylist.device().au_viewport_size();
             let viewport = Size {
                 width: viewport.width.to_f32_px(),
@@ -588,7 +594,7 @@ impl BaseDocument {
             return (crate::util::Point { x: 0.0, y: 0.0 }, wm, viewport);
         };
 
-        let placer = &self.nodes[placer_id];
+        let (placer_id, placer) = placer;
         let (mut pos, grand_wm, grand_size) = self.placer_geometry(placer, placer_id, root_id);
         let logical = placer.unrounded_layout();
         let (location, size) = if grand_wm.is_vertical() {
