@@ -1050,16 +1050,6 @@ impl ElementData {
         self.name.expanded() == nsname!(html:"img")
     }
 
-    pub(crate) fn image_source_attr(&self) -> Option<&str> {
-        if self.name.ns == ns!(svg) {
-            // usvg resolves `data:` URLs and `#fragment` references itself
-            self.svg_href()
-                .filter(|href| !href.starts_with('#') && !is_data_url(href))
-        } else {
-            self.attr(local_name!("src"))
-        }
-    }
-
     pub fn image_data(&self) -> Option<&ImageData> {
         match &self.special_data {
             SpecialElementData::Image(data) => Some(&**data),

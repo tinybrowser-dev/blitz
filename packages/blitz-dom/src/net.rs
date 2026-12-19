@@ -1093,6 +1093,7 @@ mod tests {
                 url: Url::parse("https://example.test/a.gif").unwrap(),
                 crossorigin: None,
             },
+            Arc::new(Mutex::new(FontContext::new())),
         );
         let result = handler.parse(Bytes::from(gif));
         assert!(

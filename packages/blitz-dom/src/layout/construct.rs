@@ -1246,7 +1246,7 @@ mod tests {
             mutator.append_children(document_id, &[doctype_id, root_id]);
         }
 
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
 
         let document_node = document.get_node(document_id).unwrap();
         assert!(!document_node.flags.is_inline_root());
@@ -1284,24 +1284,24 @@ mod tests {
             mutator.append_children(outer, &[wrapper]);
             mutator.append_children(wrapper, &[inner]);
         }
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
 
         {
             let mut mutator = document.mutate();
             mutator.set_style_property(wrapper, "display", "contents");
         }
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
 
         {
             let mut mutator = document.mutate();
             mutator.set_style_property(wrapper, "display", "block");
         }
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
 
         {
             let mut mutator = document.mutate();
             mutator.set_style_property(wrapper, "display", "inline");
         }
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
     }
 }

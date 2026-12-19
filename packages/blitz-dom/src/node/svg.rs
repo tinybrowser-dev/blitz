@@ -438,7 +438,7 @@ mod tests {
     use super::{SvgError, SvgImageData};
 
     fn parse(source: &str) -> Result<SvgImageData, SvgError> {
-        SvgImageData::from_data(source.as_bytes(), &usvg::Options::default())
+        SvgImageData::from_data(source.as_bytes(), &usvg::Options::default(), &usvg::Resolvers::default())
     }
 
     /// A `clipPath` chain that returns to its start is rejected, not converted:

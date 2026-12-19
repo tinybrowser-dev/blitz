@@ -45,7 +45,7 @@ fn slotted_box_shown_again_paints_its_new_anonymous_block() {
             ..Default::default()
         },
     );
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     let host = doc.query_selector("#host").unwrap().expect("#host");
     let slotted = doc.query_selector("#slotted").unwrap().expect("#slotted");
 
@@ -57,15 +57,15 @@ fn slotted_box_shown_again_paints_its_new_anonymous_block() {
         mutator.append_children(shadow, &[container]);
         mutator.append_children(container, &[slot]);
     }
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     paint(&mut doc);
 
     doc.mutate().set_style_property(slotted, "display", "none");
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     paint(&mut doc);
 
     doc.mutate().remove_style_property(slotted, "display");
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     paint(&mut doc);
 
     let node = doc.get_node(slotted).unwrap();

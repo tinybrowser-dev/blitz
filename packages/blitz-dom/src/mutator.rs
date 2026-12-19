@@ -3190,7 +3190,7 @@ mod test {
             (parent_id, child_id)
         };
 
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         assert_eq!(
             document.nodes[parent_id].damage(),
             Some(RestyleDamage::empty()),

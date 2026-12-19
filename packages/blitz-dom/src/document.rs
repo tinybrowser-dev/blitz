@@ -1177,17 +1177,6 @@ impl BaseDocument {
         }
     }
 
-    /// Whether `node_id` is an in-document element whose current image source
-    /// resolves to `request_url`.
-    fn node_matches_image_url(&self, node_id: NodeId, request_url: &str) -> bool {
-        self.get_node(node_id)
-            .filter(|node| node.flags.is_in_document())
-            .and_then(|node| node.element_data())
-            .and_then(|el| el.image_source_attr())
-            .filter(|src| !src.is_empty())
-            .and_then(|src| self.resolve_url(src))
-            .is_some_and(|resolved| resolved.as_str() == request_url)
-    }
     pub fn favicon_url(&self) -> Option<String> {
         self.tree().iter().find_map(|(_, node)| {
             let data = &node.data;
@@ -3408,7 +3397,12 @@ impl BaseDocument {
         for (node_id, image_type) in waiting_nodes {
             match image_type {
                 ImageType::Image => {
-                    if !self.node_matches_image_url(node_id, key.url.as_str()) {
+                    if self.get_node(node_id).is_none()
+                        || !self
+                            .image_requests
+                            .get(&node_id)
+                            .is_some_and(|request| request.key.as_ref() == Some(key))
+                    {
                         continue;
                     }
                     let node = &mut self.nodes[node_id];
@@ -3731,8 +3725,7 @@ impl BaseDocument {
             return None;
         }
 
-        let scroll = self.viewport_scroll();
-        let Some(hit) = self.hit(x + scroll.x as f32, y + scroll.y as f32) else {
+        let Some(hit) = self.hit(x, y) else {
             // The point is within the viewport but over no box: the root element
             // (which covers the viewport in an HTML document) is the hit target
             return self.try_root_element().map(|root| root.id);
@@ -6271,6 +6264,7 @@ mod stale_resource_response_tests {
 
         document.load_resource(ResourceLoadResponse {
             request_id: 0,
+            request_url: String::new(),
             node_id: Some(link),
             resolved_url: None,
             image_key: None,
@@ -6328,7 +6322,7 @@ mod table_root_tests {
                 custom_paint_source_id: 1,
             });
 
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         let element = doc.nodes[canvas].element_data().unwrap();
         assert!(
@@ -6467,6 +6461,7 @@ mod font_face_source_loop_tests {
     fn register_bullet_font(document: &mut BaseDocument, alias: &str) {
         document.load_resource(ResourceLoadResponse {
             request_id: 0,
+            request_url: String::new(),
             node_id: None,
             resolved_url: None,
             image_key: None,
@@ -6517,6 +6512,7 @@ mod font_face_source_loop_tests {
         let id = key.id;
         document.load_resource(ResourceLoadResponse {
             request_id: 0,
+            request_url: String::new(),
             node_id: None,
             resolved_url: Some(String::from("test://dead")),
             image_key: None,
@@ -6561,6 +6557,7 @@ mod font_face_source_loop_tests {
 
         document.load_resource(ResourceLoadResponse {
             request_id: 0,
+            request_url: String::new(),
             node_id: None,
             resolved_url: Some(String::from("https://example.test/font.ttf")),
             image_key: None,
@@ -6654,7 +6651,7 @@ mod lazy_loading_tests {
             "body text",
             |_, _| {},
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         assert_eq!(doc.font_faces.len(), 2);
@@ -6673,14 +6670,14 @@ mod lazy_loading_tests {
 
         // ASCII text is outside the range, so the face is not needed.
         let (mut doc, net) = build_document(css, "font-family: Icons", "plain ascii", |_, _| {});
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(net.0.load(Ordering::SeqCst), 0);
         assert_eq!(doc.font_faces.len(), 1);
         assert!(!doc.font_faces[0].started);
 
         // A private-use codepoint the range covers starts the fetch.
         let (mut doc, net) = build_document(css, "font-family: Icons", "\u{e000}", |_, _| {});
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         assert!(doc.font_faces[0].started);
     }
@@ -6709,7 +6706,7 @@ mod lazy_loading_tests {
                 doc.mutate().append_children(body, &[icon]);
             },
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(net.0.load(Ordering::SeqCst), 0);
         assert!(!doc.font_faces[0].started);
@@ -6728,7 +6725,7 @@ mod lazy_loading_tests {
             "body text",
             |_, _| {},
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
@@ -6746,7 +6743,7 @@ mod lazy_loading_tests {
             "body text",
             |_, _| {},
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
@@ -6758,7 +6755,7 @@ mod lazy_loading_tests {
         let css = "@font-face { font-family: Text; font-style: normal; src: url(roman.ttf) }
                    @font-face { font-family: Text; font-style: italic; src: url(italic.ttf) }";
         let (mut doc, net) = build_document(css, "font-family: Text", "body text", |_, _| {});
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
         assert_eq!(started, vec![true, false]);
@@ -6769,7 +6766,7 @@ mod lazy_loading_tests {
             "body text",
             |_, _| {},
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         let started: Vec<bool> = doc.font_faces.iter().map(|face| face.started).collect();
         assert_eq!(started, vec![false, true]);
@@ -6793,7 +6790,7 @@ mod lazy_loading_tests {
                 doc.mutate().append_children(body, &[icon]);
             },
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         assert!(doc.font_faces[0].started);
@@ -6818,7 +6815,7 @@ mod lazy_loading_tests {
                 doc.mutate().append_children(body, &[hidden]);
             },
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(net.0.load(Ordering::SeqCst), 0);
         assert_eq!(doc.font_faces.len(), 1);
@@ -6843,7 +6840,7 @@ mod lazy_loading_tests {
                 doc.mutate().append_children(body, &[input]);
             },
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
     }
@@ -6894,7 +6891,7 @@ mod lazy_loading_tests {
             doc.mutate().append_children(body, &[top, gap, far]);
         });
 
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         let far = doc.get_element_by_id("far").unwrap();
         assert_eq!(
             net.0.load(Ordering::SeqCst),
@@ -6904,7 +6901,7 @@ mod lazy_loading_tests {
         assert!(doc.image_requests[&far].deferred);
 
         doc.set_viewport_scroll(crate::Point { x: 0.0, y: 1800.0 });
-        doc.resolve(0.016);
+        doc.resolve_frame(Timestamp::from_duration(std::time::Duration::from_secs_f64(0.016)));
         assert_eq!(
             net.0.load(Ordering::SeqCst),
             2,
@@ -6962,7 +6959,7 @@ mod lazy_loading_tests {
         doc.mutate().append_children(html, &[body]);
         doc.mutate().append_children(root, &[html]);
 
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(
             log.0.lock().unwrap().len(),
             0,
@@ -6970,7 +6967,7 @@ mod lazy_loading_tests {
         );
 
         doc.set_viewport_scroll(crate::Point { x: 0.0, y: 1800.0 });
-        doc.resolve(0.016);
+        doc.resolve_frame(Timestamp::from_duration(std::time::Duration::from_secs_f64(0.016)));
         assert_eq!(
             log.0.lock().unwrap().as_slice(),
             [far],
@@ -6988,7 +6985,7 @@ mod lazy_loading_tests {
             doc.mutate().append_children(body, &[img]);
         });
 
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(net.0.load(Ordering::SeqCst), 1);
         let near = doc.get_element_by_id("near").unwrap();
         assert!(!doc.image_requests[&near].deferred);
@@ -7017,10 +7014,7 @@ mod change_tracking_tests {
         mutator.append_children(root_id, &[html]);
         drop(mutator);
         doc.resolve_at_frame_time();
-        assert!(doc.has_changes());
-
-        doc.clear_changes();
-        assert!(!doc.has_changes());
+        assert!(!doc.has_changes(), "a resolve consumes the pending changes");
 
         doc.mutate()
             .set_attribute(button, qual_name!("aria-label"), "Submit");
@@ -7090,7 +7084,7 @@ mod cascade_position_tests {
             mutator.append_children(root, &[html]);
             (first, second, paragraph, red, blue)
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(
             doc.stylesheet_owner_nodes().collect::<Vec<_>>(),
             vec![first, second],
@@ -7106,7 +7100,7 @@ mod cascade_position_tests {
             mutator.remove_node(second);
             mutator.insert_nodes_before(first, &[second]);
         }
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(
             doc.stylesheet_owner_nodes().collect::<Vec<_>>(),
             vec![second, first],
@@ -7139,7 +7133,7 @@ mod cascade_position_tests {
             let text = mutator.create_text_node(rule);
             mutator.append_children(style, &[text]);
         }
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(
             doc.cssom_sheets.len(),
             1,
@@ -7151,7 +7145,7 @@ mod cascade_position_tests {
             let text = mutator.create_text_node("u {}");
             mutator.append_children(style, &[text]);
         }
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         let current = doc.node_cssom_sheet_id(style).unwrap();
         assert_ne!(current, held);
         assert_eq!(
@@ -7161,7 +7155,7 @@ mod cascade_position_tests {
         );
         assert!(!doc.cssom_sheets[&held].live);
         doc.mutate().remove_node(style);
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(doc.node_cssom_sheet_id(style), None);
         assert!(
             !doc.cssom_sheets.contains_key(&current),
@@ -7206,7 +7200,7 @@ mod cascade_position_tests {
             mutator.append_children(root, &[html]);
             (empty, filled)
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_ne!(
             text_color(&doc, empty),
             text_color(&doc, filled),
@@ -7217,7 +7211,7 @@ mod cascade_position_tests {
             let mut mutator = doc.mutate();
             mutator.set_attribute(filled, qual_name!("value"), "");
         }
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(
             text_color(&doc, empty),
             text_color(&doc, filled),
@@ -7238,13 +7232,13 @@ mod cascade_position_tests {
                 "typed",
             );
         }
-        doc.apply_generated_text_input_event(empty, crate::node::GeneratedTextInputEvent::Input);
+        doc.apply_generated_text_input_event(empty, crate::node::GeneratedTextInputEvent::Input, Timestamp::ZERO);
         assert_eq!(
             doc.nodes[empty].attr(local_name!("value")),
             None,
             "typing does not write the value attribute"
         );
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_ne!(
             text_color(&doc, empty),
             text_color(&doc, filled),
@@ -7280,7 +7274,7 @@ mod cascade_position_tests {
             mutator.append_children(root, &[html]);
             (first, second, paragraph)
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         let before = text_color(&doc, paragraph);
         let generation = doc.stylesheet_generation;
         let parent = doc.nodes[first].parent.unwrap();
@@ -7293,7 +7287,7 @@ mod cascade_position_tests {
             "a move does not rebuild the sheet"
         );
         assert!(doc.nodes[first].flags.is_in_document());
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_ne!(
             before,
             text_color(&doc, paragraph),
@@ -7324,7 +7318,7 @@ mod cascade_position_tests {
             Some(shadow)
         );
         assert_eq!(doc.nodes[child].parent, Some(shadow));
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
     }
 
     #[test]
@@ -7346,7 +7340,7 @@ mod cascade_position_tests {
             mutator.append_children(host, &[light_child]);
             (shadow_child, light_child)
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert!(doc.nodes[shadow_child].primary_styles().is_some());
         assert!(doc.nodes[light_child].primary_styles().is_some());
     }
@@ -7396,7 +7390,7 @@ mod cascade_position_tests {
             mutator.append_children(root, &[html]);
             (fixed, fixed_hoisted)
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(doc.element_from_point(50.0, 20.0), Some(fixed));
         assert_eq!(doc.element_from_point(50.0, 120.0), Some(fixed_hoisted));
         doc.set_viewport_scroll(crate::Point { x: 0.0, y: 500.0 });
@@ -7452,7 +7446,7 @@ mod cascade_position_tests {
             mutator.append_children(root, &[html]);
             (opt_empty, opt_label, opt_ws)
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(
             crate::layout::inline::option_shown_text(&doc.nodes, opt_empty).as_deref(),
             Some("Fallback Text")
@@ -7499,7 +7493,7 @@ mod cascade_position_tests {
             mutator.append_children(root, &[html]);
             host
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         let shadow_child = {
             let mut mutator = doc.mutate();
             let shadow = mutator.attach_shadow_root(host, false);
@@ -7513,7 +7507,7 @@ mod cascade_position_tests {
             mutator.append_children(shadow, &[shadow_child]);
             shadow_child
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert!(
             doc.nodes[shadow_child].primary_styles().is_some(),
             "a shadow child appended after layout must be styled"
@@ -7568,7 +7562,7 @@ mod cascade_position_tests {
             mutator.append_children(root, &[html]);
             (vh_box, hidden)
         };
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(doc.nodes[vh_box].final_layout().size.height, 300.0);
 
         {
@@ -7583,7 +7577,7 @@ mod cascade_position_tests {
             1.0,
             ColorScheme::Light,
         ));
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
         assert_eq!(doc.nodes[vh_box].final_layout().size.height, 600.0);
     }
 }

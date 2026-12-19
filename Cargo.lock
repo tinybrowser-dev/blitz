@@ -1005,6 +1005,7 @@ dependencies = [
  "url",
  "usvg",
  "wuff",
+ "xml5ever 0.40.1",
 ]
 
 [[package]]
@@ -1049,8 +1050,9 @@ dependencies = [
  "blitz-dom",
  "blitz-traits",
  "html5ever",
+ "markup5ever",
  "tracing",
- "xml5ever",
+ "xml5ever 0.40.1",
 ]
 
 [[package]]
@@ -10783,7 +10785,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "url",
- "xml5ever",
+ "xml5ever 0.40.0",
 ]
 
 [[package]]
@@ -10932,6 +10934,14 @@ name = "xml5ever"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73290529dc9bc6c6155bf77fdd70ce0061f98ad387586aa3104cddab29206961"
+dependencies = [
+ "log",
+ "markup5ever",
+]
+
+[[package]]
+name = "xml5ever"
+version = "0.40.1"
 dependencies = [
  "log",
  "markup5ever",
