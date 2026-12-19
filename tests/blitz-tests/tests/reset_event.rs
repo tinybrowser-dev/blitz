@@ -149,7 +149,7 @@ fn reset_skips_dropped_and_detached_controls() {
         .unwrap()
         .element_data_mut()
         .unwrap()
-        .set_checkbox_input_checked(false);
+        .store_checkedness(false, blitz_dom::node::Dirtiness::Set);
     {
         let mut mutator = doc.mutate();
         mutator.remove_and_drop_node(dropped);

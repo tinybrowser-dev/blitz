@@ -31,7 +31,6 @@ use super::stylo_data::StyloData;
 use super::svg::SvgImageData;
 use super::{Attribute, Attributes};
 use crate::layout::table::TableContext;
-use crate::mutator::is_data_url;
 use crate::node::{TextBrush, TextInputData, TextLayout};
 use crate::{Document, ExpandedName, nsname};
 

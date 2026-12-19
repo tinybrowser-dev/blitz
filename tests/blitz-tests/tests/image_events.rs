@@ -203,6 +203,7 @@ fn img_load_and_error_events() {
     doc.mutate()
         .set_attribute(cached, QualName::new(None, ns!(), local_name!("src")), "");
     assert!(!has_image_data(&doc, cached));
+    doc.handle_messages();
     assert_eq!(recorder.flush(&mut doc), [(cached, "error")]);
 }
 

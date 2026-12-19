@@ -309,10 +309,11 @@ impl BaseDocument {
                 || self.disabled_by_fieldset(node.id)
                 || (element.name.local == local_name!("button") && Some(node.id) != submitter_id)
                 || (element.name.local == local_name!("input")
-                    && ((type_is("checkbox") || type_is("radio"))
+                    && (((type_is("checkbox") || type_is("radio"))
                         && !element.checkbox_input_checked().unwrap_or(false))
-                    || type_is("submit")
-                    || type_is("button"))
+                        || (type_is("submit") && Some(node.id) != submitter_id)
+                        || type_is("button")
+                        || type_is("reset")))
             {
                 continue;
             }

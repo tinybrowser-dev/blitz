@@ -2444,7 +2444,7 @@ impl<'doc> DocumentMutator<'doc> {
                 }
                 let node = &mut self.doc.nodes[target_id];
                 if let Some(element) = node.element_data_mut() {
-                    element.special_data = SpecialElementData::Image(Box::new(ImageData::None));
+                    element.special_data = SpecialElementData::None;
                 }
                 node.clear_layout_cache();
                 node.insert_damage(ALL_DAMAGE);
@@ -2531,7 +2531,7 @@ impl<'doc> DocumentMutator<'doc> {
         }
         let node = &mut self.doc.nodes[target_id];
         if let Some(element) = node.element_data_mut() {
-            element.special_data = SpecialElementData::Image(Box::new(ImageData::None));
+            element.special_data = SpecialElementData::None;
         }
         node.clear_layout_cache();
         node.insert_damage(ALL_DAMAGE);
@@ -2557,8 +2557,9 @@ impl<'doc> DocumentMutator<'doc> {
             .cloned()
         {
             let node = &mut self.doc.nodes[target_id];
-            node.element_data_mut().unwrap().special_data =
-                SpecialElementData::Image(Box::new(cached.image));
+            let element = node.element_data_mut().unwrap();
+            let is_html_img = element.is_html_img();
+            element.special_data = SpecialElementData::Image(Box::new(cached.image));
             node.clear_layout_cache();
             node.insert_damage(ALL_DAMAGE);
             if let Some(request) = self.doc.image_requests.get_mut(&target_id) {
@@ -2568,6 +2569,11 @@ impl<'doc> DocumentMutator<'doc> {
             }
             self.doc
                 .notify_image_settled(target_id, ImageOutcome::Loaded);
+            if is_html_img {
+                let timestamp = self.doc.frame_time();
+                self.doc
+                    .queue_ua_event(target_id, blitz_traits::events::DomEventData::Load, timestamp);
+            }
             return;
         }
 
@@ -2660,6 +2666,10 @@ impl<'doc> DocumentMutator<'doc> {
             .build_request(src)
             .kind(blitz_traits::net::RequestKind::Image)
             .node(target_id);
+        request.headers.insert(
+            blitz_traits::net::http::header::ACCEPT,
+            blitz_traits::net::http::HeaderValue::from_static("image/*, */*;q=0.8"),
+        );
         if let Some(crossorigin) = crossorigin {
             request = request.crossorigin(crossorigin);
         }

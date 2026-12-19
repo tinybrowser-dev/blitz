@@ -784,7 +784,6 @@ mod tests {
                 y1: 0.0,
             },
             Insets::ZERO,
-            0.0,
             NonUniformRoundedRectRadii {
                 top_right: Vec2::new(10.0, 10.0),
                 bottom_left: Vec2::new(10.0, 10.0),

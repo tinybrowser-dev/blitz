@@ -2727,8 +2727,15 @@ impl BaseDocument {
                     .get(&node)
                     .is_some_and(|request| request.generation == generation)
                 {
+                    let is_html_img = self
+                        .get_node(node)
+                        .and_then(|n| n.element_data())
+                        .is_some_and(|el| el.is_html_img());
                     self.fail_image_request(node, None);
                     self.notify_image_settled(node, ImageOutcome::Failed);
+                    if is_html_img {
+                        self.queue_ua_event(node, DomEventData::Error, self.frame_time());
+                    }
                 }
             }
         }

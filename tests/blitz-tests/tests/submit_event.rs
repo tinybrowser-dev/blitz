@@ -141,7 +141,7 @@ fn only_submit_controls_submit_the_form_on_click() {
         click_at(&mut driver, 120.0, 20.0);
     }
     assert_eq!(recorder.seen, [(form, Some(image), true, true)]);
-    assert_eq!(nav.take(), ["https://example.com/image?"]);
+    assert_eq!(nav.take(), ["https://example.com/image?x=0&y=0"]);
 }
 
 #[test]
