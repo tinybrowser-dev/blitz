@@ -274,7 +274,7 @@ impl DocumentHtmlParser<BorrowedMutator<'_, '_>> {
                 quirks_mode,
             },
         };
-        html5ever::driver::parse_fragment_for_element(sink, opts, element_id, false, None)
+        html5ever::driver::parse_fragment_for_element(sink, opts, element_id, scripting_enabled, None)
             .from_utf8()
             .read_from(&mut html.as_bytes())
             .unwrap();
