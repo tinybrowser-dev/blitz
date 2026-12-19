@@ -12,7 +12,7 @@ use std::range::Range;
 use crate::document::{ImageKey, ImageOutcome, ImageRequestState, ImageRequestStatus};
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
-use crate::node::{CanvasData, Dirtiness, ImageData, NodeFlags, SpecialElementData};
+use crate::node::{CanvasData, Dirtiness, NodeFlags, SpecialElementData};
 use crate::stylo::DeviceChanges;
 use crate::util::ImageType;
 use crate::{
