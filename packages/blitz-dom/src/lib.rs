@@ -57,6 +57,7 @@ mod html;
 mod iframe;
 /// Integration of taffy and the DOM.
 mod layout;
+mod media;
 mod mutator;
 /// Pseudo-attributes on a processing instruction, shared by the DOM and the
 /// style-sheet loader.
@@ -115,9 +116,10 @@ pub use document::{
     PlainDocument,
 };
 pub use markup5ever::{
-    LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName, local_name,
-    namespace_prefix, namespace_url, ns,
+    ExpandedName, LocalName, Namespace, NamespaceStaticSet, Prefix, PrefixStaticSet, QualName,
+    local_name, namespace_prefix, namespace_url, ns,
 };
+pub use media::{ParsedMediaQuery, parse_media_query};
 pub use mutator::DocumentMutator;
 pub use node::{
     Attribute, Dirtiness, DocumentData, ElementData, FormControlState, Node, NodeData, TextNodeData,

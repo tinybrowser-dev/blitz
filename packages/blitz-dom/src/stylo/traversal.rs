@@ -2,17 +2,13 @@
 
 use blitz_traits::node_id::NodeId;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
 
 use crate::StyleThreading;
 use crate::animation_events::{AnimationEventKind, PendingAnimationEvent};
 use crate::node::Node;
-use style::animation::AnimationState;
-use style::animation::KeyframesIterationState;
 use style::computed_value_flags::ComputedValueFlags;
 use style::context::CascadeInputs;
 use style::global_style_data::STYLE_THREAD_POOL;
-use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
 use style::rule_tree::RuleCascadeFlags;
 use style::selector_parser::PseudoElement;
@@ -35,8 +31,8 @@ use style::{
     traversal::{DomTraversal, recalc_style_at, resolve_style},
     traversal_flags::TraversalFlags,
 };
-use style_traits::ToCss as _;
 
+use super::animations::AnimationDriver;
 use super::dom::BlitzNode;
 
 /// Serialises `Parallel` style traversals across documents. Stylo's per-worker
@@ -70,9 +66,11 @@ impl crate::document::BaseDocument {
         }
 
         let guard = &self.guard;
+        let author = guard.read();
+        let ua_or_user = guard.read();
         let guards = StylesheetGuards {
-            author: &guard.read(),
-            ua_or_user: &guard.read(),
+            author: &author,
+            ua_or_user: &ua_or_user,
         };
 
         let root = BlitzNode(self.nodes[self.root_node_id].first_element_child().unwrap());
@@ -80,114 +78,8 @@ impl crate::document::BaseDocument {
             .flush(&guards)
             .process_style(root, Some(&self.snapshots));
 
-        // Mark actively animating nodes as dirty
-        let mut sets = self.animations.sets.write();
-        for (key, set) in sets.iter_mut() {
-            let Some(node_id) = self.nodes.node_for_opaque(key.node) else {
-                set.animations.clear();
-                set.transitions.clear();
-                continue;
-            };
-
-            // Drop animations belonging to nodes that are no longer in the
-            // document. A removed element is never restyled, so it would never
-            // get a chance to cancel its own animations; an infinite animation
-            // would then keep `has_active_animations` set forever and force a
-            // redraw every frame. Emptying the set here lets the `retain` below
-            // discard it so the flag can clear on this same pass.
-            let in_document = self
-                .nodes
-                .get(node_id)
-                .is_some_and(|node| node.flags.is_in_document());
-            if !in_document {
-                set.animations.clear();
-                set.transitions.clear();
-                continue;
-            }
-
-            // Finished `animation-fill-mode: forwards` animations stay in the set
-            // but their values no longer change, so they don't need restyling.
-            if set.needs_animation_ticks() {
-                self.nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
-            }
-
-            let pseudo_element = pseudo_element_css(key.pseudo_element.as_ref());
-            for animation in set.animations.iter_mut() {
-                if animation.state == AnimationState::Pending && animation.started_at <= now {
-                    animation.state = AnimationState::Running;
-                    // The delay is excluded from `elapsedTime` unless it is
-                    // negative, in which case the animation begins partway
-                    // through its active interval
-                    // (<https://drafts.csswg.org/css-animations-1/#dom-animationevent-elapsedtime>).
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
-                        kind: AnimationEventKind::AnimationStart,
-                        name: animation.name.to_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: (now - animation.started_at).max(0.0),
-                    });
-                }
-                if animation.iterate_if_necessary(now) {
-                    // The event reports the time at which the completed
-                    // iteration ended, counted from the start of the active
-                    // interval
-                    // (<https://drafts.csswg.org/css-animations-1/#eventdef-animationevent-animationiteration>).
-                    let iterations = match animation.iteration_state {
-                        KeyframesIterationState::Infinite(current) => current,
-                        KeyframesIterationState::Finite(current, _) => current,
-                    };
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
-                        kind: AnimationEventKind::AnimationIteration,
-                        name: animation.name.to_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: iterations * animation.duration,
-                    });
-                }
-
-                if animation.state == AnimationState::Running && animation.has_ended(now) {
-                    animation.state = AnimationState::Finished;
-                    // The end of the last iteration reports the animation's
-                    // active duration
-                    // (<https://drafts.csswg.org/css-animations-1/#eventdef-animationevent-animationend>).
-                    let iterations = match animation.iteration_state {
-                        KeyframesIterationState::Infinite(_) => 1.0,
-                        KeyframesIterationState::Finite(_, max) => max,
-                    };
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
-                        kind: AnimationEventKind::AnimationEnd,
-                        name: animation.name.to_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: iterations * animation.duration,
-                    });
-                }
-            }
-
-            for transition in set.transitions.iter_mut() {
-                if transition.state == AnimationState::Pending && transition.start_time <= now {
-                    transition.state = AnimationState::Running;
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
-                        kind: AnimationEventKind::TransitionStart,
-                        name: transition.property_animation.property_id().to_css_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: 0.0,
-                    });
-                }
-                if transition.state == AnimationState::Running && transition.has_ended(now) {
-                    transition.state = AnimationState::Finished;
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
-                        kind: AnimationEventKind::TransitionEnd,
-                        name: transition.property_animation.property_id().to_css_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: transition.property_animation.duration,
-                    });
-                }
-            }
-        }
-        drop(sets);
+        let mut animation_driver = AnimationDriver::new(now, self.frame_time);
+        animation_driver.advance(&self.animations, &mut self.nodes);
 
         // Build the style context used by the style traversal
         let context = SharedStyleContext {
@@ -242,88 +134,100 @@ impl crate::document::BaseDocument {
             }
         }
         self.snapshots.clear();
+        drop(ua_or_user);
+        drop(author);
 
-        let mut sets = self.animations.sets.write();
-        for (key, set) in sets.iter_mut() {
-            let Some(node_id) = self.nodes.node_for_opaque(key.node) else {
-                set.animations.clear();
-                set.transitions.clear();
-                continue;
-            };
-            let pseudo_element = pseudo_element_css(key.pseudo_element.as_ref());
-            // A transition that appeared during this traversal starts now: the
-            // tick above runs before style computation, so the creation is
-            // still marked new here
-            // (<https://drafts.csswg.org/css-transitions-1/#eventdef-transitionevent-transitionrun>).
-            for transition in &set.transitions {
-                if transition.is_new {
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
-                        kind: AnimationEventKind::TransitionRun,
-                        name: transition.property_animation.property_id().to_css_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: 0.0,
-                    });
+        for event in animation_driver.finish(self) {
+            if let Some(pending) = match &event.data {
+                blitz_traits::events::DomEventData::AnimationStart(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
+                        kind: AnimationEventKind::AnimationStart,
+                        name: e.animation_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
                 }
-            }
-            // A cancellation is recorded by the style change above and removed
-            // below, so this is the last chance to report it
-            // (<https://drafts.csswg.org/css-animations-2/#eventdef-animationevent-animationcancel>).
-            for animation in &set.animations {
-                if animation.state == AnimationState::Canceled {
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
+                blitz_traits::events::DomEventData::AnimationIteration(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
+                        kind: AnimationEventKind::AnimationIteration,
+                        name: e.animation_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
+                }
+                blitz_traits::events::DomEventData::AnimationEnd(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
+                        kind: AnimationEventKind::AnimationEnd,
+                        name: e.animation_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
+                }
+                blitz_traits::events::DomEventData::AnimationCancel(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
                         kind: AnimationEventKind::AnimationCancel,
-                        name: animation.name.to_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: (now - animation.started_at).max(0.0),
-                    });
+                        name: e.animation_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
                 }
-            }
-            for transition in &set.transitions {
-                if transition.state == AnimationState::Canceled {
-                    self.pending_animation_events.push(PendingAnimationEvent {
-                        target: node_id,
+                blitz_traits::events::DomEventData::TransitionRun(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
+                        kind: AnimationEventKind::TransitionRun,
+                        name: e.property_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
+                }
+                blitz_traits::events::DomEventData::TransitionStart(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
+                        kind: AnimationEventKind::TransitionStart,
+                        name: e.property_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
+                }
+                blitz_traits::events::DomEventData::TransitionEnd(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
+                        kind: AnimationEventKind::TransitionEnd,
+                        name: e.property_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
+                }
+                blitz_traits::events::DomEventData::TransitionCancel(e) => {
+                    Some(PendingAnimationEvent {
+                        target: event.target,
                         kind: AnimationEventKind::TransitionCancel,
-                        name: transition.property_animation.property_id().to_css_string(),
-                        pseudo_element: pseudo_element.clone(),
-                        elapsed_time: (now - transition.start_time).max(0.0),
-                    });
+                        name: e.property_name.clone(),
+                        pseudo_element: e.pseudo_element.clone(),
+                        elapsed_time: f64::from(e.elapsed_time),
+                    })
                 }
+                _ => None,
+            } {
+                self.pending_animation_events.push(pending);
             }
-            set.clear_canceled_animations();
-            for animation in set.animations.iter_mut() {
-                animation.is_new = false;
-            }
-            for transition in set.transitions.iter_mut() {
-                transition.is_new = false;
-            }
+            self.queue_event(event);
         }
-        let mut finished = Vec::new();
-        sets.retain(|key, state| {
-            let keep = !state.is_empty();
-            if !keep {
-                finished.push(key.node);
-            }
-            keep
-        });
-        // Clear `may_have_animations` on elements whose last set (including
-        // their pseudo-elements' sets) was just removed.
-        for node in finished {
-            if sets.keys().any(|key| key.node == node) {
-                continue;
-            }
-            let Some(node_id) = self.nodes.node_for_opaque(node) else {
-                continue;
-            };
-            if let Some(data) = self.nodes.get(node_id).and_then(|node| node.element_data()) {
-                data.may_have_animations.store(false, Ordering::Relaxed);
-            }
-        }
+        let sets = self.animations.sets.read();
         self.has_active_animations = sets.values().any(|state| state.needs_animation_ticks());
+        drop(sets);
 
-        // Maybe run garbage collection. Stylo has internal to determine whether to run or not.
-        self.stylist.rule_tree().maybe_gc();
+        // Garbage collect the rule tree if Stylo's free-count heuristic says it is worthwhile.
+        //
+        // SAFETY: `maybe_gc` must be called on the rule tree's root and only while no other
+        // thread is accessing the tree. `root()` returns the root node, the rule tree is owned
+        // by this document's `Stylist` (we hold `&mut self`), and `traverse_dom` has returned,
+        // so no style traversal threads still hold references into it.
+        unsafe { self.stylist.rule_tree().root().maybe_gc() };
 
         style::thread_state::exit(ThreadState::LAYOUT);
     }
@@ -446,7 +350,7 @@ impl crate::document::BaseDocument {
             guards,
             visited_styles_enabled: false,
             animations: self.animations.clone(),
-            current_time_for_animations: 0.0,
+            current_time_for_animations: self.animation_time(),
             snapshot_map: &self.snapshots,
             registered_speculative_painters: &RegisteredPaintersImpl,
         };
@@ -701,17 +605,3 @@ fn content_out_of_sync(
     })
 }
 
-/// The `pseudoElement` a lifecycle event reports for an animation set key: an
-/// empty string for the element itself, else the pseudo-element's CSS
-/// selector
-/// (<https://drafts.csswg.org/css-animations-1/#dom-animationevent-pseudoelement>).
-fn pseudo_element_css(pseudo: Option<&PseudoElement>) -> String {
-    let Some(pseudo) = pseudo else {
-        return String::new();
-    };
-    let mut css = String::new();
-    // `PseudoElement` implements `cssparser::ToCss`, whose `to_css_string`
-    // helper the `style_traits` trait does not provide for a foreign type.
-    cssparser::ToCss::to_css(pseudo, &mut css).expect("writing to a String cannot fail");
-    css
-}

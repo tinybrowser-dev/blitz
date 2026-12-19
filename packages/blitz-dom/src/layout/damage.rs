@@ -3,7 +3,7 @@ use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use stylo_taffy::CopyStyleGetters;
 
-use crate::document::ImageKey;
+use crate::document::{ImageKey, PendingImage};
 use crate::net::ResourceHandler;
 use crate::node::NodeFlags;
 use crate::stylo::BlitzNode;
@@ -105,7 +105,7 @@ impl BaseDocument {
         let reorder = damage_from_children.contains(REORDER_CHILDREN)
             && matches!(
                 self.nodes[node_id].display_constructed_as().inside(),
-                DisplayInside::Flex | DisplayInside::Grid
+                DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes
             );
         damage_from_children.remove(REORDER_CHILDREN);
         damage |= damage_from_children;
@@ -642,7 +642,7 @@ impl BaseDocument {
                             status: Status::Ok,
                             image: cached_image.image.clone(),
                         })
-                    } else if let Some(waiting_list) = self
+                    } else if let Some(pending) = self
                         .pending_images
                         .get_mut(&**new_url)
                         .and_then(|by_crossorigin| by_crossorigin.get_mut(&None))
@@ -650,20 +650,37 @@ impl BaseDocument {
                         // Image is already being fetched, queue this node
                         #[cfg(feature = "tracing")]
                         tracing::info!("Image {url_str} already pending, queueing node {node_id}");
-                        waiting_list.push((node_id, kind.image_type(idx)));
+                        let waiting = (node_id, kind.image_type(idx));
+                        if !pending.waiters.contains(&waiting) {
+                            pending.waiters.push(waiting);
+                        }
                         Some(ImageResourceData::new(new_url.clone()))
                     } else {
                         // Start fetch and track as pending
                         #[cfg(feature = "tracing")]
                         tracing::info!("Fetching image {url_str}");
-                        self.pending_images
-                            .entry((**new_url).clone())
-                            .or_default()
-                            .insert(None, vec![(node_id, kind.image_type(idx))]);
                         let key = ImageKey {
                             url: (**new_url).clone(),
                             crossorigin: None,
                         };
+                        let handler = ResourceHandler::new(
+                            self.tx.clone(),
+                            doc_id,
+                            None, // Don't pass node_id, we'll handle via pending_images
+                            (**new_url).clone(),
+                            self.shell_provider.clone(),
+                            ImageHandler::new(kind.image_type(idx), key, self.font_ctx.clone()),
+                        );
+                        self.pending_images
+                            .entry((**new_url).clone())
+                            .or_default()
+                            .insert(
+                                None,
+                                PendingImage {
+                                    request_id: handler.request_id(),
+                                    waiters: vec![(node_id, kind.image_type(idx))],
+                                },
+                            );
 
                         // A URL a style sheet declared sends that sheet as its
                         // referrer; one from an inline `<style>` or `style`
@@ -678,13 +695,7 @@ impl BaseDocument {
                             )
                             .kind(blitz_traits::net::RequestKind::Image)
                             .style_sheet(style_sheet),
-                            ResourceHandler::boxed(
-                                self.tx.clone(),
-                                doc_id,
-                                None, // Don't pass node_id, we'll handle via pending_images
-                                self.shell_provider.clone(),
-                                ImageHandler::new(kind.image_type(idx), key),
-                            ),
+                            Box::new(handler),
                         );
 
                         Some(ImageResourceData::new(new_url.clone()))

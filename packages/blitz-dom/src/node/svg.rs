@@ -133,7 +133,11 @@ impl SvgImageData {
     ///
     /// The data is not an SVG document usvg can convert, or a `clip-path` or
     /// `mask` reference chain returns to itself ([`SvgError::ReferenceCycle`]).
-    pub fn from_data(data: &[u8], options: &usvg::Options) -> Result<Self, SvgError> {
+    pub fn from_data(
+        data: &[u8],
+        options: &usvg::Options,
+        resolvers: &usvg::Resolvers,
+    ) -> Result<Self, SvgError> {
         // Gzip magic bytes, matching the SVGZ detection in `usvg::Tree::from_data`.
         let decompressed;
         let data = if data.starts_with(&[0x1f, 0x8b]) {
@@ -161,7 +165,7 @@ impl SvgImageData {
             return Err(SvgError::ReferenceCycle { attribute });
         }
         let intrinsic_dimensions = SvgIntrinsicDimensions::from_xmltree(&doc);
-        let tree = match usvg::Tree::from_xmltree(&doc, options) {
+        let tree = match usvg::Tree::from_xmltree(&doc, options, resolvers) {
             Ok(tree) => tree,
             // usvg rejects a zero width or height, but an SVG image with a
             // zero dimension is valid and paints nothing. Keep a placeholder
@@ -170,6 +174,7 @@ impl SvgImageData {
             Err(_) if intrinsic_dimensions.is_zero_sized() => usvg::Tree::from_str(
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>",
                 options,
+                resolvers,
             )?,
             Err(error) => return Err(error.into()),
         };

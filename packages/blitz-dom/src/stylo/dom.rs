@@ -11,7 +11,7 @@ use selectors::bloom::BLOOM_HASH_MASK;
 use selectors::{
     OpaqueElement,
     attr::{AttrSelectorOperation, NamespaceConstraint},
-    matching::{ElementSelectorFlags, MatchingContext, VisitedHandlingMode},
+    matching::{ElementSelectorFlags, MatchingContext},
     sink::Push,
 };
 use style::CaseSensitivityExt;
@@ -337,7 +337,7 @@ impl selectors::Element for BlitzNode<'_> {
             // <https://html.spec.whatwg.org/multipage/semantics-other.html#selector-read-write>
             NonTSPseudoClass::ReadWrite => self.element_state().contains(ElementState::READWRITE),
             NonTSPseudoClass::ReadOnly => self.element_state().contains(ElementState::READONLY),
-            NonTSPseudoClass::ServoNonZeroBorder => false,
+            NonTSPseudoClass::MozTableBorderNonzero => false,
             // The document sets the bit on the element its URL fragment names
             // (`BaseDocument::set_url_target`)
             // <https://drafts.csswg.org/selectors-4/#the-target-pseudo>
@@ -863,11 +863,8 @@ impl<'a> TElement for BlitzNode<'a> {
         root_element.children.contains(&self.id)
     }
 
-    fn synthesize_presentational_hints_for_legacy_attributes<'h, V>(
-        &self,
-        _visited_handling: VisitedHandlingMode,
-        hints: &mut V,
-    ) where
+    fn synthesize_presentational_hints_for_legacy_attributes<'h, V>(&self, hints: &mut V)
+    where
         V: Push<ApplicableDeclarationBlock<'h>>,
         Self: 'h,
     {

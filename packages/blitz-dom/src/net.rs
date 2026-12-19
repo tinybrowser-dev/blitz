@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering as Ao;
 use std::{
     collections::HashSet,
     io::Cursor,
-    sync::{Arc, atomic::AtomicUsize, mpsc::Sender},
+    sync::{Arc, Mutex, atomic::AtomicUsize, mpsc::Sender},
 };
 use style::{
     font_face::{FontFaceRule, FontFaceSourceFormat, FontFaceSourceFormatKeyword, Source},
@@ -14,7 +14,7 @@ use style::{
     shared_lock::{Locked, SharedRwLockReadGuard},
     stylesheets::{
         DocumentStyleSheet, ImportRule, Origin, Stylesheet,
-        StylesheetLoader as ServoStylesheetLoader, UrlExtraData,
+        StylesheetLoader as ServoStylesheetLoader,
         import_rule::{ImportLayer, ImportSheet, ImportSupportsCondition},
     },
     values::{CssUrl, SourceLocation},
@@ -23,6 +23,7 @@ use style::{
 use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request, RequestKind};
 use blitz_traits::shell::ShellProvider;
 
+use parley::FontContext;
 use url::Url;
 
 use crate::text::FaceDescriptors;
@@ -93,6 +94,14 @@ impl FontFaceRecord {
     }
 }
 
+pub(crate) fn stylesheet_request(mut request: Request) -> Request {
+    // Fetch's default Accept value for a request with the "style" destination.
+    request
+        .headers
+        .insert("accept", "text/css,*/*;q=0.1".parse().unwrap());
+    request
+}
+
 #[derive(Clone, Debug)]
 pub enum Resource {
     Image(ImageType, u32, u32, Arc<Vec<u8>>),
@@ -110,6 +119,7 @@ pub enum Resource {
 pub(crate) struct ResourceHandler<T: Send + Sync + 'static> {
     doc_id: usize,
     request_id: usize,
+    request_url: Url,
     node_id: Option<NodeId>,
     tx: Sender<DocumentEvent>,
     shell_provider: Arc<dyn ShellProvider>,
@@ -121,6 +131,7 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
         tx: Sender<DocumentEvent>,
         doc_id: usize,
         node_id: Option<NodeId>,
+        request_url: Url,
         shell_provider: Arc<dyn ShellProvider>,
         data: T,
     ) -> Self {
@@ -128,6 +139,7 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
         Self {
             request_id: REQUEST_ID_COUNTER.fetch_add(1, Ao::Relaxed),
             doc_id,
+            request_url,
             node_id,
             tx,
             shell_provider,
@@ -139,13 +151,21 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
         tx: Sender<DocumentEvent>,
         doc_id: usize,
         node_id: Option<NodeId>,
+        request_url: Url,
         shell_provider: Arc<dyn ShellProvider>,
         data: T,
     ) -> Box<dyn NetHandler>
     where
         ResourceHandler<T>: NetHandler,
     {
-        Box::new(Self::new(tx, doc_id, node_id, shell_provider, data)) as _
+        Box::new(Self::new(
+            tx,
+            doc_id,
+            node_id,
+            request_url,
+            shell_provider,
+            data,
+        )) as _
     }
 
     pub(crate) fn request_id(&self) -> usize {
@@ -173,6 +193,7 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
         let response = ResourceLoadResponse {
             request_id: self.request_id,
             node_id: self.node_id,
+            request_url: self.request_url.to_string(),
             resolved_url,
             image_key,
             origin_clean,
@@ -188,6 +209,7 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
 pub struct ResourceLoadResponse {
     pub request_id: usize,
     pub node_id: Option<NodeId>,
+    pub request_url: String,
     pub resolved_url: Option<String>,
     /// The `(url, crossorigin)` key an image request was filed under.
     pub image_key: Option<crate::document::ImageKey>,
@@ -201,7 +223,6 @@ pub struct ResourceLoadResponse {
 }
 
 pub struct StylesheetHandler {
-    pub source_url: Url,
     pub guard: SharedRwLock,
     pub net_provider: Arc<dyn NetProvider>,
     pub abort_signal: Option<AbortSignal>,
@@ -215,7 +236,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
         let sheet = Stylesheet::from_bytes(
             &bytes,
-            self.data.source_url.clone().into(),
+            self.request_url.clone().into(),
             None,
             None,
             Origin::Author,
@@ -228,7 +249,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
                 shell_provider: self.shell_provider.clone(),
                 abort_signal: self.data.abort_signal.clone(),
                 import_depth: 0,
-                sheet_url: Some(self.data.source_url.clone()),
+                sheet_url: Some(self.request_url.clone()),
             }),
             None, // error_reporter
             QuirksMode::NoQuirks,
@@ -303,16 +324,18 @@ impl ServoStylesheetLoader for StylesheetLoader {
         let import = ServoArc::new(lock.wrap(import));
         self.net_provider.fetch(
             self.doc_id,
-            stamped_request(import_url.as_ref().clone(), self.abort_signal.as_ref())
-                .kind(RequestKind::Stylesheet)
-                .style_sheet(self.sheet_url.clone()),
+            stylesheet_request(
+                stamped_request(import_url.as_ref().clone(), self.abort_signal.as_ref())
+                    .kind(RequestKind::Stylesheet)
+                    .style_sheet(self.sheet_url.clone()),
+            ),
             ResourceHandler::boxed(
                 self.tx.clone(),
                 self.doc_id,
                 None, // node_id
+                import_url.as_ref().clone(),
                 self.shell_provider.clone(),
                 NestedStylesheetHandler {
-                    url: import_url.clone(),
                     loader: StylesheetLoader {
                         import_depth: self.import_depth + 1,
                         ..self.clone()
@@ -331,7 +354,6 @@ impl ServoStylesheetLoader for StylesheetLoader {
 struct NestedStylesheetHandler {
     loader: StylesheetLoader,
     lock: SharedRwLock,
-    url: ServoArc<Url>,
     media: ServoArc<Locked<MediaList>>,
     import_rule: ServoArc<Locked<ImportRule>>,
 }
@@ -343,12 +365,12 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
             // inside it uses this URL as its referrer, not the importing
             // sheet's
             // (<https://w3c.github.io/webappsec-referrer-policy/#integration-with-css>).
-            sheet_url: Some(self.data.url.as_ref().clone()),
+            sheet_url: Some(self.request_url.clone()),
             ..self.data.loader.clone()
         };
         let sheet = ServoArc::new(Stylesheet::from_bytes(
             &bytes,
-            UrlExtraData(self.data.url.clone()),
+            self.request_url.clone().into(),
             None,
             None,
             Origin::Author,
@@ -579,13 +601,14 @@ pub(crate) fn fetch_font_face_source(
 ) {
     network_provider.fetch(
         doc_id,
-        stamped_request(url, abort_signal)
+        stamped_request(url.clone(), abort_signal)
             .kind(RequestKind::Font)
             .style_sheet(key.sheet_url.clone()),
         ResourceHandler::boxed(
             tx,
             doc_id,
             node_id,
+            url,
             shell_provider.clone(),
             FontFaceHandler {
                 key,
@@ -672,14 +695,30 @@ pub struct ImageHandler {
     /// by. The provider hands back the post-redirect URL, so applying the
     /// decoded image under it would never match the request.
     key: crate::document::ImageKey,
+    /// The document's font context, which SVG text uses
+    #[cfg_attr(not(feature = "svg"), allow(dead_code))]
+    font_ctx: Arc<Mutex<FontContext>>,
 }
 impl ImageHandler {
-    pub fn new(kind: ImageType, key: crate::document::ImageKey) -> Self {
-        Self { kind, key }
+    pub fn new(
+        kind: ImageType,
+        key: crate::document::ImageKey,
+        font_ctx: Arc<Mutex<FontContext>>,
+    ) -> Self {
+        Self {
+            kind,
+            key,
+            font_ctx,
+        }
     }
 }
 
 impl NetHandler for ResourceHandler<ImageHandler> {
+    fn error(self: Box<Self>, url: String, error: String) {
+        let image_key = self.data.key.clone();
+        self.respond(Some(url), Some(image_key), false, None, Err(error));
+    }
+
     /// A provider that only reports bytes cannot say how the response was
     /// tainted, so the delivery is marked tainted: canvas must not read pixels
     /// from a request whose origin-cleanliness is unknown
@@ -742,7 +781,7 @@ impl ImageHandler {
         #[cfg(feature = "svg")]
         let svg_err = {
             use crate::util::parse_svg;
-            match parse_svg(&bytes, None) {
+            match parse_svg(&bytes, &self.font_ctx, None) {
                 Ok(svg) => return Ok(Resource::Svg(self.kind, svg)),
                 Err(e) => e.to_string(),
             }
@@ -760,7 +799,7 @@ impl ImageHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use style::stylesheets::{AllowImportRules, CssRule, StylesheetInDocument};
+    use style::stylesheets::{AllowImportRules, CssRule, StylesheetInDocument, UrlExtraData};
 
     /// The source the walk resolves at `index` for each `@font-face` rule in
     /// `css`, spelled for assertion: a url as its url and format, a
@@ -811,6 +850,62 @@ mod tests {
     impl NetProvider for CountingNetProvider {
         fn fetch(&self, _doc_id: usize, _request: Request, _handler: Box<dyn NetHandler>) {
             self.0.fetch_add(1, Ao::SeqCst);
+        }
+    }
+
+    #[test]
+    fn linked_and_imported_stylesheets_advertise_css() {
+        use crate::{Attribute, BaseDocument, DocumentConfig, qual_name};
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct RecordingNetProvider(Mutex<Vec<Request>>);
+
+        impl NetProvider for RecordingNetProvider {
+            fn fetch(&self, _doc_id: usize, request: Request, _handler: Box<dyn NetHandler>) {
+                self.0.lock().unwrap().push(request);
+            }
+        }
+
+        let net = Arc::new(RecordingNetProvider::default());
+        let mut doc = BaseDocument::new(DocumentConfig {
+            base_url: Some("https://example.com/".into()),
+            net_provider: Some(net.clone()),
+            ..Default::default()
+        });
+        let root = doc.root_node().id;
+        {
+            let mut mutator = doc.mutate();
+            let html = mutator.create_element(qual_name!("html", html), vec![]);
+            let link = mutator.create_element(
+                qual_name!("link", html),
+                vec![
+                    Attribute {
+                        name: qual_name!("rel"),
+                        value: "stylesheet".into(),
+                    },
+                    Attribute {
+                        name: qual_name!("href"),
+                        value: "linked.css".into(),
+                    },
+                ],
+            );
+            mutator.append_children(root, &[html]);
+            mutator.append_children(html, &[link]);
+        }
+        doc.make_stylesheet(r#"@import "imported.css";"#, Origin::Author);
+
+        let requests = net.0.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for (request, path) in requests.iter().zip(["/linked.css", "/imported.css"]) {
+            assert_eq!(request.url.path(), path);
+            assert_eq!(
+                request
+                    .headers
+                    .get("accept")
+                    .map(|value| value.to_str().unwrap()),
+                Some("text/css,*/*;q=0.1"),
+            );
         }
     }
 

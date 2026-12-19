@@ -21,7 +21,7 @@ default = [
 ]
 custom-widget = ["dep:anyrender", "accessibility"]
 tracing = ["dep:tracing"]
-svg = ["dep:usvg", "dep:svgtypes", "dep:png"]
+svg = ["dep:usvg", "dep:svgtypes", "dep:png", "dep:icu_properties"]
 # WOFF decoding (using the "wuff" crate which is pure Rust)
 woff = ["dep:wuff"]
 accessibility = ["accesskit"]
@@ -45,6 +45,7 @@ log-phase-times = ["debug_timer/enable"]
 devtools = []
 
 [dependencies]
+html-escape = { workspace = true }
 # Blitz dependencies
 blitz-traits = { workspace = true }
 stylo_taffy = { workspace = true, features = ["default"] }
@@ -88,6 +89,7 @@ rayon = { workspace = true }
 # Media & Decoding
 image = { workspace = true }
 usvg = { workspace = true, optional = true }
+icu_properties = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 svgtypes = { workspace = true, optional = true }
 wuff = { workspace = true, optional = true }
@@ -102,7 +104,6 @@ cursor-icon = { workspace = true }
 thread_local = { workspace = true, optional = true }
 
 # WASM
-web-time = { workspace = true }
 
 # HACK: Blitz doesn't need to depend on objc2 directly. But this feature flag is necessary
 # to prevent debug builds from panicking.

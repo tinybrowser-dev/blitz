@@ -105,7 +105,7 @@ fn set_base_and_extent(
     }) {
         return Ok(JsValue::undefined());
     }
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     apply_points(&mut doc, points);
     let data = selection.downcast_ref::<Selection>().unwrap();
     data.points.set(Some(points));
@@ -131,7 +131,7 @@ fn to_string(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
     if range_endpoints(&doc) != data.rendered_range.get() {
         data.points.set(None);
     }
-    doc.resolve(0.0);
+    doc.resolve_at_frame_time();
     if let Some(points) = data.points.get() {
         apply_points(&mut doc, points);
         data.rendered_range.set(range_endpoints(&doc));
@@ -212,7 +212,7 @@ fn own_point(doc: &BaseDocument, point: Point) -> Option<Point> {
             _ => None,
         };
         if let Some(offset) =
-            source.and_then(|source| layout.offset_map.layout_offset(node.id, source))
+            source.and_then(|source| layout.offset_map.layout_offset(node.id.as_u64(), source))
         {
             return Some((root, offset));
         }

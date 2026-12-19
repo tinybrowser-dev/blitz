@@ -1,41 +1,12 @@
 //! Serialization of nodes to HTML, and of inline `<svg>` subtrees to SVG source for usvg.
 
+use crate::nsname;
+use html_escape::{encode_quoted_attribute_to_string, encode_text_to_string};
 use markup5ever::{Namespace, QualName, local_name, ns};
 use style_traits::values::ToCss;
 use stylo_taffy::CopyStyleGetters;
 
 use super::{Node, NodeData};
-
-/// Escape text for HTML text content: `&`, `<`, and `>` become character
-/// references (<https://html.spec.whatwg.org/multipage/parsing.html#escapingString>).
-fn write_escaped_text(writer: &mut String, text: &str) {
-    write_escaped(writer, text, false);
-}
-
-/// Escape a double-quoted attribute value. In addition to the text escapes,
-/// `"` and `'` become character references so the value cannot end the
-/// attribute (<https://html.spec.whatwg.org/multipage/parsing.html#serialising-html-fragments>).
-fn write_escaped_attribute(writer: &mut String, text: &str) {
-    write_escaped(writer, text, true);
-}
-
-fn write_escaped(writer: &mut String, text: &str, attribute: bool) {
-    let mut start = 0;
-    for (index, byte) in text.bytes().enumerate() {
-        let escape = match byte {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            b'"' if attribute => "&quot;",
-            b'\'' if attribute => "&#x27;",
-            _ => continue,
-        };
-        writer.push_str(&text[start..index]);
-        writer.push_str(escape);
-        start = index + 1;
-    }
-    writer.push_str(&text[start..]);
-}
 
 #[derive(Clone, Copy)]
 enum OutputStyle {
@@ -99,9 +70,12 @@ fn write_xml_attr_name(
     declared: &mut Vec<(String, Namespace)>,
     writer: &mut String,
 ) -> bool {
+    if name.expanded() == nsname!("xmlns") {
+        return false;
+    }
     match name.ns {
         ns!(xmlns) => return false,
-        ns!() if name.local.contains(':') || name.local.as_str() == "xmlns" => return false,
+        ns!() if name.local.contains(':') => return false,
         ns!() => {}
         ns!(xml) => writer.push_str("xml:"),
         ns!(xlink) => writer.push_str("xlink:"),
@@ -125,7 +99,7 @@ fn write_xml_attr_name(
                     writer.push_str("xmlns:");
                     writer.push_str(&prefix);
                     writer.push_str("=\"");
-                    write_escaped_attribute(writer, name.ns.as_ref());
+                    encode_quoted_attribute_to_string(&name.ns, writer);
                     writer.push_str("\" ");
                     declared.push((prefix.clone(), name.ns.clone()));
                     prefix
@@ -213,49 +187,7 @@ impl Node {
             NodeData::Document(_) => {}
             NodeData::Comment { .. } => {}
             NodeData::AnonymousBlock(_) => {}
-            NodeData::Doctype {
-                name,
-                public_id,
-                system_id,
-            } => {
-                writer.push_str("<!DOCTYPE ");
-                writer.push_str(name);
-                // PUBLIC needs both ids, SYSTEM needs only the system id
-                // (<https://dom.spec.whatwg.org/#concept-xml-serialization-algorithm>).
-                if !public_id.is_empty() && !system_id.is_empty() {
-                    writer.push_str(" PUBLIC \"");
-                    writer.push_str(public_id);
-                    writer.push_str("\" \"");
-                    writer.push_str(system_id);
-                    writer.push('"');
-                } else if !system_id.is_empty() {
-                    writer.push_str(" SYSTEM \"");
-                    writer.push_str(system_id);
-                    writer.push('"');
-                }
-                writer.push('>');
-            }
-            NodeData::ProcessingInstruction {
-                target, contents, ..
-            } => {
-                writer.push_str("<?");
-                writer.push_str(target);
-                if !contents.is_empty() {
-                    writer.push(' ');
-                    writer.push_str(contents);
-                }
-                writer.push_str("?>");
-            }
-            NodeData::CDataSection { contents } => {
-                writer.push_str("<![CDATA[");
-                writer.push_str(contents);
-                writer.push_str("]]>");
-            }
-            NodeData::Fragment { .. } | NodeData::ShadowRoot { .. } => {
-                for &child_id in &self.children {
-                    self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
-                }
-            }
+            // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
             NodeData::Text(data) => {
                 if matches!(style, OutputStyle::Pretty) {
                     for _ in 0..nesting {
@@ -282,7 +214,7 @@ impl Node {
                 if in_raw_text_element {
                     writer.push_str(data.content.as_str());
                 } else {
-                    write_escaped_text(writer, data.content.as_str());
+                    encode_text_to_string(data.content.as_str(), writer);
                 }
                 if matches!(style, OutputStyle::Pretty) {
                     writer.push('\n');
@@ -304,7 +236,7 @@ impl Node {
                         .map(|parent| &parent.name.ns);
                     if data.name.ns != *parent_ns.unwrap_or(&ns!()) {
                         writer.push_str(" xmlns=\"");
-                        write_escaped_attribute(writer, data.name.ns.as_ref());
+                        encode_quoted_attribute_to_string(&data.name.ns, writer);
                         writer.push('"');
                     }
                     if nesting == 0 {
@@ -318,8 +250,7 @@ impl Node {
                 for attr in data.attrs() {
                     if opts.skip_root_transform
                         && nesting == 0
-                        && attr.name.ns == ns!()
-                        && attr.name.local == local_name!("transform")
+                        && attr.name.expanded() == nsname!("transform")
                     {
                         continue;
                     }
@@ -338,14 +269,13 @@ impl Node {
                         let value = attr
                             .value
                             .replace("currentColor", current_color.as_ref().unwrap());
-                        write_escaped_attribute(writer, value.as_str());
+                        encode_quoted_attribute_to_string(&value, writer);
                     } else {
-                        write_escaped_attribute(writer, attr.value.as_ref());
+                        encode_quoted_attribute_to_string(&attr.value, writer);
                     }
                     if opts.skip_root_background
                         && nesting == 0
-                        && attr.name.ns == ns!()
-                        && attr.name.local == local_name!("style")
+                        && attr.name.expanded() == nsname!("style")
                     {
                         if !attr.value.trim().is_empty() {
                             writer.push(';');
@@ -386,6 +316,11 @@ impl Node {
                     }
                 }
             }
+            NodeData::Doctype { .. }
+            | NodeData::ProcessingInstruction { .. }
+            | NodeData::CDataSection { .. }
+            | NodeData::Fragment { .. }
+            | NodeData::ShadowRoot { .. } => {}
         }
     }
 }
@@ -436,7 +371,7 @@ mod tests {
                 "</svg>",
             )
         );
-        assert!(crate::util::parse_svg(source.as_bytes(), None).is_ok());
+        assert!(crate::util::parse_svg(source.as_bytes(), &Default::default(), None).is_ok());
     }
 
     #[test]
@@ -466,7 +401,8 @@ mod tests {
             doc.mutate().append_children(svg, &[style]);
 
             let source = doc.get_node(svg).unwrap().svg_source();
-            let image = crate::util::parse_svg(source.as_bytes(), None).unwrap();
+            let image =
+                crate::util::parse_svg(source.as_bytes(), &Default::default(), None).unwrap();
             assert!(image.tree.root().children().is_empty(), "{source}");
         }
     }

@@ -40,15 +40,7 @@ pub fn decode_font_bytes(bytes: &[u8]) -> Cow<'_, [u8]> {
 }
 
 #[cfg(feature = "svg")]
-use std::sync::{Arc, LazyLock};
-#[cfg(feature = "svg")]
-use usvg::fontdb;
-#[cfg(feature = "svg")]
-pub(crate) static FONT_DB: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-    Arc::new(db)
-});
+use std::sync::{Arc, Mutex};
 
 /// Which kind of CSS image layer list (`background-image`, `mask-image`, or the
 /// images `content` names) to flush from style to dedicated storage on the node.
@@ -175,9 +167,12 @@ pub fn walk_tree(indent: usize, node: &Node) {
 /// load external resources, as browsers render them in "secure animated mode".
 ///
 /// Either way usvg never reads a local file.
+///
+/// Text uses the fonts of `font_ctx`, the document's font context.
 #[cfg(feature = "svg")]
 pub(crate) fn parse_svg(
     source: &[u8],
+    font_ctx: &Mutex<parley::FontContext>,
     images: Option<(
         &crate::url::DocumentUrl,
         &std::collections::HashMap<
@@ -186,11 +181,10 @@ pub(crate) fn parse_svg(
         >,
     )>,
 ) -> Result<crate::node::SvgImageData, crate::node::SvgError> {
-    let options = usvg::Options {
-        fontdb: Arc::clone(&*FONT_DB),
-        image_href_resolver: usvg::ImageHrefResolver {
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(move |href, _| {
+            resolve_string: Box::new(move |href, _, _| {
                 let (base_url, image_cache) = images?;
                 // An SVG `<image>` has no `crossorigin` attribute, so its
                 // request is the anonymous one, keyed `None`.
@@ -199,9 +193,9 @@ pub(crate) fn parse_svg(
                 svg_image_kind(&cached.image)
             }),
         },
-        ..Default::default()
+        font: &crate::text::svg_fonts::SvgFontResolver::new(font_ctx),
     };
-    crate::node::SvgImageData::from_data(source, &options)
+    crate::node::SvgImageData::from_data(source, &usvg::Options::default(), &resolvers)
 }
 
 /// A loaded image as an image usvg can render
@@ -253,14 +247,14 @@ mod svg_tests {
     #[test]
     fn svg_without_xmlns_parses() {
         let src = br#"<svg viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>"#;
-        let svg = parse_svg(src, None).unwrap();
+        let svg = parse_svg(src, &Default::default(), None).unwrap();
         assert!(!svg.tree.root().children().is_empty());
     }
 
     #[test]
     fn missing_height_is_computed_from_width_and_viewbox_ratio() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="200"><rect width="100%" height="100%" fill="green"/></svg>"#;
-        let svg = parse_svg(src, None).unwrap();
+        let svg = parse_svg(src, &Default::default(), None).unwrap();
         assert_eq!(svg.intrinsic_width(), Some(200.0));
         assert_eq!(svg.intrinsic_height(), None);
         assert_eq!(svg.viewbox_aspect_ratio(), Some(1.0));
@@ -271,7 +265,7 @@ mod svg_tests {
     #[test]
     fn viewbox_only_has_no_intrinsic_dimensions() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 485 58"></svg>"#;
-        let svg = parse_svg(src, None).unwrap();
+        let svg = parse_svg(src, &Default::default(), None).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
         // The aspect ratio is still available from the viewBox.
@@ -281,7 +275,7 @@ mod svg_tests {
     #[test]
     fn absolute_dimensions_are_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16" viewBox="0 0 48 32"></svg>"#;
-        let svg = parse_svg(src, None).unwrap();
+        let svg = parse_svg(src, &Default::default(), None).unwrap();
         assert_eq!(svg.intrinsic_width(), Some(24.0));
         assert_eq!(svg.intrinsic_height(), Some(16.0));
     }
@@ -289,7 +283,7 @@ mod svg_tests {
     #[test]
     fn percentage_dimensions_are_not_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="50%" viewBox="0 0 200 100"></svg>"#;
-        let svg = parse_svg(src, None).unwrap();
+        let svg = parse_svg(src, &Default::default(), None).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
     }
@@ -297,7 +291,7 @@ mod svg_tests {
     #[test]
     fn unit_lengths_are_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24px" height="1.5em" viewBox="0 0 48 32"></svg>"#;
-        let svg = parse_svg(src, None).unwrap();
+        let svg = parse_svg(src, &Default::default(), None).unwrap();
         assert!(svg.intrinsic_width().is_some());
         assert!(svg.intrinsic_height().is_some());
     }
@@ -313,7 +307,7 @@ mod svg_tests {
     #[test]
     fn non_numeric_dimensions_are_not_intrinsic() {
         let src = br#"<svg xmlns="http://www.w3.org/2000/svg" width="auto" height="foo" viewBox="0 0 200 100"></svg>"#;
-        let svg = parse_svg(src, None).unwrap();
+        let svg = parse_svg(src, &Default::default(), None).unwrap();
         assert_eq!(svg.intrinsic_width(), None);
         assert_eq!(svg.intrinsic_height(), None);
     }
@@ -329,5 +323,33 @@ macro_rules! qual_name {
             ns: $crate::ns!($($ns)?),
             local: $crate::local_name!($local),
         }
+    };
+}
+
+/// Creates an [`ExpandedName`](crate::ExpandedName) for use in expressions or patterns.
+///
+/// Use `nsname!(html:"img")` or `nsname!(svg:"a")` to specify a namespace,
+/// and `nsname!("src")` for the empty namespace.
+#[macro_export]
+macro_rules! nsname {
+    ($ns:ident : $local:tt) => {
+        $crate::ExpandedName {
+            ns: &$crate::ns!($ns),
+            local: &$crate::local_name!($local),
+        }
+    };
+    ($local:tt) => {
+        $crate::ExpandedName {
+            ns: &$crate::ns!(),
+            local: &$crate::local_name!($local),
+        }
+    };
+}
+
+/// Whether the referenced local name is one of the listed names.
+#[macro_export]
+macro_rules! matches_tag {
+    ($tag:expr, $($name:tt)|+) => {
+        ::core::matches!(*$tag, $($crate::local_name!($name))|+)
     };
 }
