@@ -325,6 +325,17 @@ impl DocumentData {
     }
 }
 
+/// Presentational margin hints supplied by the container `<frame>`/`<iframe>`
+/// element's `marginwidth` and `marginheight` attributes
+/// (<https://html.spec.whatwg.org/multipage/rendering.html#the-page>).
+#[derive(Default)]
+pub(crate) struct FrameMarginHints {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub horizontal: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
+    pub vertical: Option<ServoArc<Locked<PropertyDeclarationBlock>>>,
+}
+
 /// Data specific to the [`Document`](super::super::Document) root node.
 ///
 /// The document node participates in layout and styling like an element, so it
@@ -350,6 +361,7 @@ pub struct DocumentData {
     /// which parser built the tree
     /// (<https://drafts.csswg.org/selectors-4/#attribute-case>).
     pub is_html_document: bool,
+    pub(crate) frame_margins: FrameMarginHints,
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
     pub transform: Option<Box<Affine>>,
@@ -387,6 +399,7 @@ impl DocumentData {
             snapshot_handled: AtomicBool::new(false),
             display_constructed_as: StyloDisplay::Block,
             is_html_document: true,
+            frame_margins: FrameMarginHints::default(),
             layout_data: None,
             transform: None,
         }
@@ -1248,8 +1261,7 @@ impl ElementData {
         url_extra_data: UrlExtraData,
         quirks_mode: QuirksMode,
     ) -> bool {
-        let mut context =
-            author_parser_context(&url_extra_data, CssRuleType::Style, quirks_mode);
+        let mut context = author_parser_context(&url_extra_data, CssRuleType::Style, quirks_mode);
 
         let Ok(property_id) = PropertyId::parse(name, &context) else {
             #[cfg(feature = "tracing")]
@@ -1322,8 +1334,7 @@ impl ElementData {
         url_extra_data: UrlExtraData,
         quirks_mode: QuirksMode,
     ) -> bool {
-        let context =
-            author_parser_context(&url_extra_data, CssRuleType::Style, quirks_mode);
+        let context = author_parser_context(&url_extra_data, CssRuleType::Style, quirks_mode);
         let Ok(property_id) = PropertyId::parse(name, &context) else {
             #[cfg(feature = "tracing")]
             tracing::warn!(property = name, "Unsupported property");

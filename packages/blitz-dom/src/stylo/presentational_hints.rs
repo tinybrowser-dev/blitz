@@ -10,7 +10,7 @@ use style::color::AbsoluteColor;
 use style::properties::{Importance, PropertyDeclaration, PropertyDeclarationBlock};
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::servo_arc::Arc as ServoArc;
-use style::shared_lock::Locked;
+use style::shared_lock::{Locked, SharedRwLock};
 use style::stylesheets::layer_rule::LayerOrder;
 use style::values::computed::text::TextAlign as StyloTextAlign;
 use style::values::generics::{NonNegative, length::Size};
@@ -19,7 +19,7 @@ use style::values::specified::{
     NoCalcPercentage, XLang,
 };
 
-use crate::node::{ElementData, Node};
+use crate::node::{ElementData, Node, NodeData};
 use crate::{matches_tag, nsname};
 
 /// One declaration per listed longhand, each set to `value`.
@@ -78,6 +78,31 @@ where
     let Some(elem) = node.data.downcast_element() else {
         return;
     };
+    if elem.name.expanded() == nsname!(html:"body")
+        && let NodeData::Document(doc) = &node.owner_doc().data
+    {
+        let has_width = elem.attr(local_name!("marginwidth")).is_some()
+            || elem
+                .attr(markup5ever::LocalName::from("leftmargin"))
+                .is_some();
+        let has_height = elem.attr(local_name!("marginheight")).is_some()
+            || elem
+                .attr(markup5ever::LocalName::from("topmargin"))
+                .is_some();
+        let horizontal = (!has_width)
+            .then_some(doc.frame_margins.horizontal.as_ref())
+            .flatten();
+        let vertical = (!has_height)
+            .then_some(doc.frame_margins.vertical.as_ref())
+            .flatten();
+        for block in [horizontal, vertical].into_iter().flatten() {
+            hints.push(ApplicableDeclarationBlock::from_declarations(
+                StyleSourceBorrow::from_declarations(block.borrow_arc()),
+                CascadeLevel::new(CascadeOrigin::PresHints),
+                LayerOrder::root(),
+            ));
+        }
+    }
     let element_hints = presentational_hints(node, elem);
     let cell_padding = if matches_tag!(&elem.name.local, "td" | "th") {
         table_of_cell(node)
@@ -673,4 +698,19 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
         own: wrap(hints.0),
         cell_padding,
     }
+}
+
+pub(crate) fn frame_margin_block(
+    guard: &SharedRwLock,
+    horizontal: bool,
+    pixels: u32,
+) -> ServoArc<Locked<PropertyDeclarationBlock>> {
+    let margin = Margin::LengthPercentage(px(pixels as f32));
+    let mut block = Hints(PropertyDeclarationBlock::new());
+    if horizontal {
+        block.extend(apply_to_all!(margin => MarginLeft, MarginRight));
+    } else {
+        block.extend(apply_to_all!(margin => MarginTop, MarginBottom));
+    }
+    ServoArc::new(guard.wrap(block.0))
 }

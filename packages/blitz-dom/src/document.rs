@@ -1803,6 +1803,51 @@ impl BaseDocument {
         }
     }
 
+    /// Stores the container `<frame>`/`<iframe>` element's `marginwidth` and
+    /// `marginheight` attributes as document-level presentational hints for
+    /// `<body>` without mutating the DOM tree
+    /// (<https://html.spec.whatwg.org/multipage/rendering.html#the-page>).
+    pub fn set_frame_margins(&mut self, width: Option<&str>, height: Option<&str>) {
+        let parse = |raw: Option<&str>| {
+            raw.and_then(|value| style::servo::attr::parse_unsigned_integer(value.chars()).ok())
+        };
+        let width = parse(width);
+        let height = parse(height);
+        let guard = self.guard.clone();
+        let changed = match &mut self.root_node_mut().data {
+            crate::node::NodeData::Document(document) => {
+                if document.frame_margins.width == width && document.frame_margins.height == height
+                {
+                    false
+                } else {
+                    document.frame_margins.width = width;
+                    document.frame_margins.height = height;
+                    document.frame_margins.horizontal =
+                        width.map(|pixels| crate::stylo::frame_margin_block(&guard, true, pixels));
+                    document.frame_margins.vertical = height
+                        .map(|pixels| crate::stylo::frame_margin_block(&guard, false, pixels));
+                    true
+                }
+            }
+            _ => false,
+        };
+        if !changed {
+            return;
+        }
+        let body_id = self
+            .try_root_element()
+            .and_then(|html| {
+                html.children
+                    .iter()
+                    .filter_map(|id| self.get_node(*id))
+                    .find(|node| node.data.is_element_with_tag_name(&local_name!("body")))
+            })
+            .map(|body| body.id);
+        if let Some(body_id) = body_id {
+            self.nodes[body_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
+        }
+    }
+
     pub fn try_root_element(&self) -> Option<&Node> {
         self.root_node().first_element_child()
     }
@@ -3135,8 +3180,7 @@ impl BaseDocument {
     }
 
     pub fn load_resource(&mut self, res: ResourceLoadResponse) {
-        self.pending_critical_resources
-            .remove(&res.request_id);
+        self.pending_critical_resources.remove(&res.request_id);
 
         let resource = match res.result {
             Ok(resource) => resource,
@@ -6908,7 +6952,9 @@ mod lazy_loading_tests {
         assert!(doc.image_requests[&far].deferred);
 
         doc.set_viewport_scroll(crate::Point { x: 0.0, y: 1800.0 });
-        doc.resolve_frame(Timestamp::from_duration(std::time::Duration::from_secs_f64(0.016)));
+        doc.resolve_frame(Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.016),
+        ));
         assert_eq!(
             net.0.load(Ordering::SeqCst),
             2,
@@ -6974,7 +7020,9 @@ mod lazy_loading_tests {
         );
 
         doc.set_viewport_scroll(crate::Point { x: 0.0, y: 1800.0 });
-        doc.resolve_frame(Timestamp::from_duration(std::time::Duration::from_secs_f64(0.016)));
+        doc.resolve_frame(Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.016),
+        ));
         assert_eq!(
             log.0.lock().unwrap().as_slice(),
             [far],
@@ -7239,7 +7287,11 @@ mod cascade_position_tests {
                 "typed",
             );
         }
-        doc.apply_generated_text_input_event(empty, crate::node::GeneratedTextInputEvent::Input, Timestamp::ZERO);
+        doc.apply_generated_text_input_event(
+            empty,
+            crate::node::GeneratedTextInputEvent::Input,
+            Timestamp::ZERO,
+        );
         assert_eq!(
             doc.nodes[empty].attr(local_name!("value")),
             None,
