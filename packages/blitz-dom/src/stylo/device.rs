@@ -8,7 +8,10 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
 use bitflags::bitflags;
-use blitz_traits::shell::{ColorScheme, Viewport};
+use blitz_traits::shell::{
+    ColorScheme, ContrastPreference, ReducedMotionPreference, ReducedTransparencyPreference,
+    Viewport,
+};
 use parley::FontContext;
 use selectors::matching::QuirksMode;
 use style::device::Device;
@@ -43,6 +46,8 @@ bitflags! {
         const COLOR_SCHEME = 0b0000_0100;
         /// The media type (e.g. screen/print) changed.
         const MEDIA_TYPE = 0b0000_1000;
+        /// One or more media-feature overrides changed.
+        const MEDIA_FEATURES = 0b0001_0000;
     }
 }
 
@@ -59,6 +64,9 @@ impl DeviceChanges {
         }
         if old.color_scheme != new.color_scheme {
             changes |= Self::COLOR_SCHEME;
+        }
+        if old.media_overrides != new.media_overrides {
+            changes |= Self::MEDIA_FEATURES;
         }
         changes
     }
@@ -101,10 +109,51 @@ pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> Med
             ColorScheme::Light => PrefersColorScheme::Light,
             ColorScheme::Dark => PrefersColorScheme::Dark,
         },
-        prefers_contrast: PrefersContrast::NoPreference,
-        prefers_reduced_motion: PrefersReducedMotion::NoPreference,
-        prefers_reduced_transparency: PrefersReducedTransparency::NoPreference,
+        prefers_contrast: match viewport.media_overrides.prefers_contrast {
+            ContrastPreference::NoPreference => PrefersContrast::NoPreference,
+            ContrastPreference::More => PrefersContrast::More,
+            ContrastPreference::Less => PrefersContrast::Less,
+            ContrastPreference::Custom => PrefersContrast::Custom,
+        },
+        prefers_reduced_motion: match viewport.media_overrides.prefers_reduced_motion {
+            ReducedMotionPreference::NoPreference => PrefersReducedMotion::NoPreference,
+            ReducedMotionPreference::Reduce => PrefersReducedMotion::Reduce,
+        },
+        prefers_reduced_transparency: match viewport.media_overrides.prefers_reduced_transparency {
+            ReducedTransparencyPreference::NoPreference => PrefersReducedTransparency::NoPreference,
+            ReducedTransparencyPreference::Reduce => PrefersReducedTransparency::Reduce,
+        },
         primary_pointer_capabilities: PointerCapabilities::default(),
         all_pointer_capabilities: PointerCapabilities::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blitz_traits::shell::MediaOverrides;
+
+    #[test]
+    fn media_overrides_drive_device_changes_and_media_data() {
+        let base = Viewport::new(800, 600, 1.0, ColorScheme::Light);
+        let overrides = MediaOverrides {
+            prefers_contrast: ContrastPreference::More,
+            prefers_reduced_motion: ReducedMotionPreference::Reduce,
+            prefers_reduced_transparency: ReducedTransparencyPreference::Reduce,
+        };
+        let next = base.clone().with_media_overrides(overrides);
+
+        let changes = DeviceChanges::from_viewports(&base, &next);
+        assert!(changes.contains(DeviceChanges::MEDIA_FEATURES));
+        assert!(!changes.contains(DeviceChanges::VIEWPORT_SIZE));
+        assert!(!changes.contains(DeviceChanges::COLOR_SCHEME));
+
+        let data = make_media_data(&next, MediaType::screen());
+        assert_eq!(data.prefers_contrast, PrefersContrast::More);
+        assert_eq!(data.prefers_reduced_motion, PrefersReducedMotion::Reduce);
+        assert_eq!(
+            data.prefers_reduced_transparency,
+            PrefersReducedTransparency::Reduce
+        );
     }
 }

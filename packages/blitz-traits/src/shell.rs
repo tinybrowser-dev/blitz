@@ -80,9 +80,44 @@ pub enum ColorScheme {
     Dark,
 }
 
+/// User preference for `prefers-reduced-motion`.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReducedMotionPreference {
+    #[default]
+    NoPreference,
+    Reduce,
+}
+
+/// User preference for `prefers-contrast`.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContrastPreference {
+    #[default]
+    NoPreference,
+    More,
+    Less,
+    Custom,
+}
+
+/// User preference for `prefers-reduced-transparency`.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReducedTransparencyPreference {
+    #[default]
+    NoPreference,
+    Reduce,
+}
+
+/// Media-feature preferences supplied by the host or emulation layer.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaOverrides {
+    pub prefers_contrast: ContrastPreference,
+    pub prefers_reduced_motion: ReducedMotionPreference,
+    pub prefers_reduced_transparency: ReducedTransparencyPreference,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Viewport {
     pub color_scheme: ColorScheme,
+    pub media_overrides: MediaOverrides,
     pub window_size: (u32, u32),
     /// The CSS-pixel size when the host keeps it independently of the rounded
     /// device-pixel size. Browsers emulate a CSS viewport and rasterize it at
@@ -101,6 +136,7 @@ impl Default for Viewport {
             hidpi_scale: 1.0,
             zoom: 1.0,
             color_scheme: ColorScheme::Light,
+            media_overrides: MediaOverrides::default(),
         }
     }
 }
@@ -118,6 +154,7 @@ impl Viewport {
             hidpi_scale: scale_factor,
             zoom: 1.0,
             color_scheme,
+            media_overrides: MediaOverrides::default(),
         }
     }
 
@@ -125,6 +162,13 @@ impl Viewport {
     #[must_use]
     pub fn with_layout_size(mut self, width: f32, height: f32) -> Self {
         self.layout_size = Some((width, height));
+        self
+    }
+
+    /// Sets the media-feature preferences used for `@media` and `matchMedia`.
+    #[must_use]
+    pub fn with_media_overrides(mut self, media_overrides: MediaOverrides) -> Self {
+        self.media_overrides = media_overrides;
         self
     }
 
