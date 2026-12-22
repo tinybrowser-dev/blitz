@@ -2104,7 +2104,8 @@ impl Node {
     }
 
     /// Find the inline root ancestor of this node (or self if this is an inline root).
-    /// Returns None if no inline root ancestor exists.
+    /// Returns None if no inline root ancestor exists. A node whose box is gone keeps the
+    /// key of the anonymous block that held it, which resolves to nothing once freed.
     pub fn inline_root_ancestor(&self) -> Option<&Node> {
         let mut node = self;
         loop {
@@ -2112,7 +2113,7 @@ impl Node {
                 return Some(node);
             }
             let id = node.layout_parent.get()?;
-            node = self.with(id);
+            node = self.tree().get(id)?;
         }
     }
 
@@ -2642,8 +2643,8 @@ impl Node {
     /// list for boxless nodes, such as `display: none`, `display: contents`, or
     /// detached elements)
     ///
-    /// A descendant of a `display: none` subtree has no computed style of its
-    /// own, so the first ancestor that does decides whether any box exists.
+    /// A node moved into a `display: none` subtree keeps the style it had, so every
+    /// flat tree ancestor is checked and not only the nearest styled one.
     pub fn has_boxes(&self) -> bool {
         if !self.flags.is_in_document() {
             return false;
@@ -2665,6 +2666,13 @@ impl Node {
                 return false;
             };
             ancestor = self.with(flat_parent_id);
+            // https://drafts.csswg.org/css-display-4/#valdef-display-none
+            if ancestor
+                .display_style()
+                .is_some_and(|display| display.is_none())
+            {
+                return false;
+            }
         }
         let mut node = self;
         loop {
