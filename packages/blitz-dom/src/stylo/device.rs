@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use bitflags::bitflags;
 use blitz_traits::shell::{
-    ColorScheme, ContrastPreference, ReducedMotionPreference, ReducedTransparencyPreference,
-    Viewport,
+    ColorScheme, ContrastPreference, PointerAccuracy, PointerOverrides, ReducedMotionPreference,
+    ReducedTransparencyPreference, Viewport,
 };
 use parley::FontContext;
 use selectors::matching::QuirksMode;
@@ -93,6 +93,23 @@ fn document_random_hasher_key() -> (u64, u64) {
     (state.hash_one(0u8), state.hash_one(1u8))
 }
 
+/// <https://drafts.csswg.org/mediaqueries-5/#pointer>
+fn pointer_capabilities(overrides: PointerOverrides) -> PointerCapabilities {
+    let mut capabilities = PointerCapabilities::default();
+    if let Some(accuracy) = overrides.accuracy {
+        capabilities.remove(PointerCapabilities::COARSE | PointerCapabilities::FINE);
+        capabilities.insert(match accuracy {
+            PointerAccuracy::None => PointerCapabilities::empty(),
+            PointerAccuracy::Coarse => PointerCapabilities::COARSE,
+            PointerAccuracy::Fine => PointerCapabilities::FINE,
+        });
+    }
+    if let Some(can_hover) = overrides.can_hover {
+        capabilities.set(PointerCapabilities::HOVER, can_hover);
+    }
+    capabilities
+}
+
 /// The [`MediaData`] (the media-query-visible state of the [`Device`]) for the given viewport
 /// and media type.
 pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> MediaData {
@@ -123,8 +140,10 @@ pub(crate) fn make_media_data(viewport: &Viewport, media_type: MediaType) -> Med
             ReducedTransparencyPreference::NoPreference => PrefersReducedTransparency::NoPreference,
             ReducedTransparencyPreference::Reduce => PrefersReducedTransparency::Reduce,
         },
-        primary_pointer_capabilities: PointerCapabilities::default(),
-        all_pointer_capabilities: PointerCapabilities::default(),
+        primary_pointer_capabilities: pointer_capabilities(
+            viewport.media_overrides.primary_pointer,
+        ),
+        all_pointer_capabilities: pointer_capabilities(viewport.media_overrides.all_pointers),
     }
 }
 
@@ -140,6 +159,14 @@ mod tests {
             prefers_contrast: ContrastPreference::More,
             prefers_reduced_motion: ReducedMotionPreference::Reduce,
             prefers_reduced_transparency: ReducedTransparencyPreference::Reduce,
+            primary_pointer: PointerOverrides {
+                accuracy: Some(PointerAccuracy::Coarse),
+                can_hover: Some(false),
+            },
+            all_pointers: PointerOverrides {
+                accuracy: Some(PointerAccuracy::Fine),
+                can_hover: None,
+            },
         };
         let next = base.clone().with_media_overrides(overrides);
 
@@ -154,6 +181,19 @@ mod tests {
         assert_eq!(
             data.prefers_reduced_transparency,
             PrefersReducedTransparency::Reduce
+        );
+        assert_eq!(
+            data.primary_pointer_capabilities,
+            PointerCapabilities::COARSE
+        );
+        assert!(
+            data.all_pointer_capabilities
+                .contains(PointerCapabilities::FINE)
+        );
+        assert!(
+            !data
+                .all_pointer_capabilities
+                .contains(PointerCapabilities::COARSE)
         );
     }
 }

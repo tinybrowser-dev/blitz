@@ -106,12 +106,31 @@ pub enum ReducedTransparencyPreference {
     Reduce,
 }
 
+/// The accuracy of the pointing device that `pointer` and `any-pointer` report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerAccuracy {
+    None,
+    Coarse,
+    Fine,
+}
+
+/// Overrides for one pointer/hover feature pair. `None` keeps the platform default.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerOverrides {
+    pub accuracy: Option<PointerAccuracy>,
+    pub can_hover: Option<bool>,
+}
+
 /// Media-feature preferences supplied by the host or emulation layer.
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaOverrides {
     pub prefers_contrast: ContrastPreference,
     pub prefers_reduced_motion: ReducedMotionPreference,
     pub prefers_reduced_transparency: ReducedTransparencyPreference,
+    /// `pointer` and `hover`
+    pub primary_pointer: PointerOverrides,
+    /// `any-pointer` and `any-hover`
+    pub all_pointers: PointerOverrides,
 }
 
 #[derive(Debug, Clone, PartialEq)]
