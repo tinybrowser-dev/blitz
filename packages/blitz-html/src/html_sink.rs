@@ -69,6 +69,17 @@ pub trait DocMutator {
     // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
     fn on_node_inserted(&self, _node: NodeId) {}
 
+    /// The tree builder gave `node` a parent
+    /// (<https://dom.spec.whatwg.org/#queue-a-tree-mutation-record>).
+    fn on_child_added(&self, _node: NodeId) {}
+
+    /// The tree builder is about to take `node` from its parent.
+    fn on_child_removing(&self, _node: NodeId) {}
+
+    /// The tree builder moved every child of `old_parent` to the end of
+    /// `new_parent`, one after the other.
+    fn on_children_moved(&self, _old_parent: NodeId, _new_parent: NodeId, _children: &[NodeId]) {}
+
     // https://html.spec.whatwg.org/multipage/parsing.html#the-input-stream
     fn set_current_line(&self, _line_number: u64) {}
 }
@@ -423,6 +434,7 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
         if let Some(id) = inserted {
             // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
             self.document_mutator.on_node_inserted(id);
+            self.document_mutator.on_child_added(id);
         }
     }
 
@@ -462,6 +474,7 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
         if let Some(id) = inserted {
             // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
             self.document_mutator.on_node_inserted(id);
+            self.document_mutator.on_child_added(id);
         }
     }
 
@@ -496,11 +509,13 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
             debug_assert!(false, "second doctype ignored");
             return;
         }
-        self.document_mutator.with_mutator(|mutr| {
+        let doctype = self.document_mutator.with_mutator(|mutr| {
             let document = mutr.doc.root_node().id;
             let doctype = mutr.create_doctype_node(&name, &public_id, &system_id);
             mutr.append_children(document, &[doctype]);
+            doctype
         });
+        self.document_mutator.on_child_added(doctype);
     }
 
     // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — "Update a style block" when the `<style>` element is popped off the stack of open elements (also at EOF, when html5ever drains that stack).
@@ -581,13 +596,19 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
     }
 
     fn remove_from_parent(&self, target: &Self::Handle) {
+        self.document_mutator.on_child_removing(*target);
         self.document_mutator
             .with_mutator(|mutr| mutr.remove_node(*target));
     }
 
     fn reparent_children(&self, old_parent_id: &Self::Handle, new_parent_id: &Self::Handle) {
+        let children = self.document_mutator.with_mutator(|mutr| {
+            let children = mutr.child_ids(*old_parent_id);
+            mutr.reparent_children(*old_parent_id, *new_parent_id);
+            children
+        });
         self.document_mutator
-            .with_mutator(|mutr| mutr.reparent_children(*old_parent_id, *new_parent_id));
+            .on_children_moved(*old_parent_id, *new_parent_id, &children);
     }
 }
 
