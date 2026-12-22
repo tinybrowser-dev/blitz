@@ -324,7 +324,7 @@ impl selectors::Element for BlitzNode<'_> {
             // The element's language comes from the nearest `lang`/`xml:lang`
             // ancestor (<https://drafts.csswg.org/selectors-4/#the-lang-pseudo>).
             NonTSPseudoClass::Lang(ref lang) => self.match_element_lang(None, lang),
-            NonTSPseudoClass::CustomState(_) => false,
+            NonTSPseudoClass::CustomState(ref state) => self.has_custom_state(&state.0),
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
             // The bit is maintained by `ElementData::sync_placeholder_shown`.
             // Stylo shares styles by `ElementState`, so matching has to read
@@ -482,9 +482,11 @@ impl selectors::Element for BlitzNode<'_> {
 
     fn has_custom_state(
         &self,
-        _name: &<Self::Impl as selectors::SelectorImpl>::Identifier,
+        name: &<Self::Impl as selectors::SelectorImpl>::Identifier,
     ) -> bool {
-        false
+        self.element_data()
+            .and_then(|element| element.custom_element.as_ref())
+            .is_some_and(|custom| custom.states.contains(name))
     }
 
     fn add_element_unique_hashes(&self, filter: &mut selectors::bloom::BloomFilter) -> bool {
@@ -887,11 +889,16 @@ impl<'a> TElement for BlitzNode<'a> {
         Default::default()
     }
 
-    fn each_custom_state<F>(&self, _callback: F)
+    fn each_custom_state<F>(&self, callback: F)
     where
         F: FnMut(&AtomIdent),
     {
-        todo!()
+        if let Some(custom) = self
+            .element_data()
+            .and_then(|element| element.custom_element.as_ref())
+        {
+            custom.states.iter().for_each(callback);
+        }
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {

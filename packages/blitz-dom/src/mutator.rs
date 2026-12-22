@@ -25,6 +25,7 @@ use selectors::matching::ElementSelectorFlags;
 use style::Atom;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::stylesheets::OriginSet;
+use style::values::AtomIdent;
 use style_dom::ElementState;
 use thin_vec::ThinVec;
 
@@ -1036,6 +1037,52 @@ impl DocumentMutator<'_> {
                 &value,
             );
         }
+    }
+
+    /// Makes the element a form-associated custom element, so it can be
+    /// disabled and takes its disabled state from its ancestors
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#form-associated-custom-element>).
+    pub fn set_form_associated_custom(&mut self, node_id: NodeId) {
+        let states = ElementState::DISABLED | ElementState::ENABLED;
+        self.doc.snapshot_node_and(node_id, states, |node| {
+            if let Some(element) = node.element_data_mut() {
+                element
+                    .custom_element
+                    .get_or_insert_default()
+                    .form_associated = true;
+            }
+        });
+        self.doc.sync_disabled_subtree(node_id);
+    }
+
+    /// Adds `state` to the element's states set, or removes it
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#states-set>).
+    ///
+    /// Stylo's snapshot has no custom states for this embedder, so the change
+    /// hints the subtree instead, and the siblings when a selector looks at them.
+    pub fn set_custom_state(&mut self, node_id: NodeId, state: &str, present: bool) {
+        let state = AtomIdent::from(state);
+        let Some(element) = self.doc.nodes[node_id].element_data_mut() else {
+            return;
+        };
+        let states = &mut element.custom_element.get_or_insert_default().states;
+        if states.contains(&state) == present {
+            return;
+        }
+        if present {
+            states.push(state);
+        } else {
+            states.retain(|existing| *existing != state);
+        }
+        let parent = self.doc.nodes[node_id].parent.filter(|&parent| {
+            let parent = &self.doc.nodes[parent];
+            parent.element_data().is_some() && !parent.selector_flags().get().is_empty()
+        });
+        let node = &mut self.doc.nodes[parent.unwrap_or(node_id)];
+        node.set_restyle_hint(RestyleHint::restyle_subtree());
+        node.mark_ancestors_dirty();
+        self.doc.restyle_relative_selector_anchors(node_id);
+        self.doc.has_changes = true;
     }
 
     /// Sets checkedness without writing the `checked` attribute, and applies

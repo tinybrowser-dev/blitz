@@ -13,6 +13,7 @@ use crate::stylo::author_parser_context;
 use style::Atom;
 use style::properties::{Importance, PropertyDeclaration, PropertyId, SourcePropertyDeclaration};
 use style::stylesheets::{DocumentStyleSheet, UrlExtraData};
+use style::values::AtomIdent;
 use style::values::computed::Display as StyloDisplay;
 use style::{
     properties::{PropertyDeclarationBlock, parse_style_attribute},
@@ -113,6 +114,11 @@ pub struct ElementData {
     /// Current value, checkedness, selectedness, and indeterminate, with the
     /// flags that decide whether a content attribute still drives them.
     pub form_state: FormControlState,
+
+    /// What the element's custom element definition and its `ElementInternals`
+    /// set, for a custom element that uses either
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#the-elementinternals-interface>).
+    pub custom_element: Option<Box<CustomElementState>>,
     // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
     // pub mathml_annotation_xml_integration_point: bool,
 
@@ -194,6 +200,21 @@ pub struct FormControlState {
     selectedness: bool,
     dirty_selectedness: bool,
     indeterminate: bool,
+}
+
+/// The state a custom element gets from its definition and its
+/// `ElementInternals`
+/// (<https://html.spec.whatwg.org/multipage/custom-elements.html#the-elementinternals-interface>).
+#[derive(Clone, Debug, Default)]
+pub struct CustomElementState {
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#form-associated-custom-element>)
+    pub form_associated: bool,
+    /// The states set, which `:state()` matches
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#states-set>).
+    pub states: ThinVec<AtomIdent>,
+    /// The internal content attribute map: the default ARIA semantics
+    /// (<https://html.spec.whatwg.org/multipage/dom.html#internal-content-attribute-map>).
+    pub semantics: Vec<(String, String)>,
 }
 
 impl Dirtiness {
@@ -473,6 +494,9 @@ impl Clone for ElementData {
             // Cloning copies dirty value, checkedness, and selectedness
             // (<https://html.spec.whatwg.org/multipage/input.html#input-element-cloning-steps>).
             form_state: self.form_state.clone(),
+            // A clone is a new custom element, which its definition upgrades on
+            // its own (<https://dom.spec.whatwg.org/#concept-node-clone>).
+            custom_element: None,
 
             // Runtime state: reset to defaults.
             presentational_hints: OnceLock::new(),
@@ -591,6 +615,7 @@ impl ElementData {
             template_contents: None,
             shadow_root: None,
             form_state: FormControlState::default(),
+            custom_element: None,
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
             content_images: ThinVec::new(),
@@ -736,12 +761,20 @@ impl ElementData {
         // element in this list, so an SVG element that happens to share a
         // local name has no disabled state
         // (<https://html.spec.whatwg.org/multipage/semantics-other.html#selector-disabled>).
-        // Form-associated custom elements belong here too once custom elements exist.
         self.name.ns == ns!(html)
-            && local_names!(
-                "button", "input", "select", "textarea", "optgroup", "option", "fieldset"
-            )
-            .contains(&self.name.local)
+            && (self.is_form_associated_custom()
+                || local_names!(
+                    "button", "input", "select", "textarea", "optgroup", "option", "fieldset"
+                )
+                .contains(&self.name.local))
+    }
+
+    /// Whether this is a form-associated custom element
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#form-associated-custom-element>).
+    pub fn is_form_associated_custom(&self) -> bool {
+        self.custom_element
+            .as_ref()
+            .is_some_and(|custom| custom.form_associated)
     }
 
     /// Whether this element is a link (an `<a>` or `<area>` element with an `href` attribute)

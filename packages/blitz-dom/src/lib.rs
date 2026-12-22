@@ -123,8 +123,8 @@ pub use markup5ever::{
 pub use media::{ParsedMediaQuery, parse_media_query};
 pub use mutator::DocumentMutator;
 pub use node::{
-    Attribute, Dirtiness, DocumentData, ElementData, FormControlState, Node, NodeData,
-    ShadowRootInit, TextNodeData,
+    Attribute, CustomElementState, Dirtiness, DocumentData, ElementData, FormControlState, Node,
+    NodeData, ShadowRootInit, TextNodeData,
 };
 pub use parley::FontContext;
 pub use scrolling::{
