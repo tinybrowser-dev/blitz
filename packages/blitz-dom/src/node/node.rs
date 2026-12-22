@@ -2325,8 +2325,10 @@ impl Node {
         let layout = &inline_layout.layout;
         let scale = layout.scale();
 
-        // Walk up the DOM parent chain from `id` to check whether it is (or is
-        // inside) the target node, stopping at the inline root.
+        // Walk up the flat tree from `id` to check whether it is (or is inside) the
+        // target node, stopping at the inline root. A shadow host's boxes come from its
+        // shadow tree, which has no DOM parent link to the host
+        // (<https://drafts.csswg.org/css-scoping-1/#flat-tree>).
         let inline_root_id = inline_root.id;
         let is_in_target = move |mut id: NodeId| -> bool {
             loop {
@@ -2336,7 +2338,7 @@ impl Node {
                 if id == inline_root_id {
                     return false;
                 }
-                match self.with(id).parent {
+                match self.with(id).flat_parent() {
                     Some(parent) => id = parent,
                     None => return false,
                 }
