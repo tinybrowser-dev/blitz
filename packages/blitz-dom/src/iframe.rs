@@ -83,6 +83,7 @@ impl BaseDocument {
             font_ctx: Some(self.font_ctx.lock().unwrap().clone()),
             media_type: Some(self.media_type.clone()),
             scripting_enabled: self.scripting_enabled,
+            allow_declarative_shadow_roots: self.allow_declarative_shadow_roots,
             style_threading: self.style_threading,
             incremental: Some(self.incremental_layout),
             abort_signal: Some(abort_signal),

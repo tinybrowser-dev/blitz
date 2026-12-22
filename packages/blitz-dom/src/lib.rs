@@ -41,6 +41,7 @@ pub mod animation_events;
 
 /// The nodes themsleves, and their data.
 pub mod node;
+mod shadow_host;
 
 mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
@@ -122,7 +123,8 @@ pub use markup5ever::{
 pub use media::{ParsedMediaQuery, parse_media_query};
 pub use mutator::DocumentMutator;
 pub use node::{
-    Attribute, Dirtiness, DocumentData, ElementData, FormControlState, Node, NodeData, TextNodeData,
+    Attribute, Dirtiness, DocumentData, ElementData, FormControlState, Node, NodeData,
+    ShadowRootInit, TextNodeData,
 };
 pub use parley::FontContext;
 pub use scrolling::{
@@ -130,6 +132,7 @@ pub use scrolling::{
     ScrollIntoViewContainer, ScrollLogicalPosition,
 };
 pub use selectors::matching::QuirksMode as StyleQuirksMode;
+pub use shadow_host::is_valid_shadow_host;
 pub use stylo::UserAgentStylesheet;
 pub use tree::NodeTree;
 

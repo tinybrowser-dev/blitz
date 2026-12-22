@@ -466,8 +466,8 @@ impl Clone for ElementData {
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             template_contents: self.template_contents,
-            // `clonable` is false unless script opts in, and a non-clonable
-            // host's clone does not copy its shadow tree
+            // The shadow tree is not element content. `deep_clone_node` copies a
+            // clonable one
             // (<https://dom.spec.whatwg.org/#concept-node-clone>).
             shadow_root: None,
             // Cloning copies dirty value, checkedness, and selectedness

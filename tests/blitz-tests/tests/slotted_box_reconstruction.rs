@@ -12,7 +12,7 @@
 
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{DocumentConfig, qual_name};
+use blitz_dom::{DocumentConfig, ShadowRootInit, qual_name};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_paint::paint_scene;
 use blitz_traits::shell::{ColorScheme, Viewport};
@@ -51,7 +51,7 @@ fn slotted_box_shown_again_paints_its_new_anonymous_block() {
 
     {
         let mut mutator = doc.mutate();
-        let shadow = mutator.attach_shadow_root(host, false);
+        let shadow = mutator.attach_shadow_root(host, ShadowRootInit::default());
         let container = mutator.create_element(qual_name!("div", html), vec![]);
         let slot = mutator.create_element(qual_name!("slot", html), vec![]);
         mutator.append_children(shadow, &[container]);

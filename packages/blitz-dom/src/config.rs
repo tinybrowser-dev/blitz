@@ -60,6 +60,11 @@ pub struct DocumentConfig {
     /// (<https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>)
     /// Defaults to `true`.
     pub scripting_enabled: bool,
+    /// Whether the HTML parser turns `<template shadowrootmode>` into a shadow
+    /// root.
+    /// (<https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>)
+    /// Defaults to `false`.
+    pub allow_declarative_shadow_roots: bool,
     /// Strategy for Stylo's style traversal.
     /// Defaults to [`StyleThreading::Sequential`].
     pub style_threading: StyleThreading,
@@ -107,6 +112,7 @@ impl Default for DocumentConfig {
             font_ctx: None,
             media_type: None,
             scripting_enabled: true,
+            allow_declarative_shadow_roots: false,
             style_threading: StyleThreading::default(),
             incremental: None,
             abort_signal: None,

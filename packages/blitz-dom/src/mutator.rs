@@ -12,7 +12,8 @@ use std::range::Range;
 use crate::document::{ImageKey, ImageOutcome, ImageRequestState, ImageRequestStatus};
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
-use crate::node::{CanvasData, Dirtiness, NodeFlags, SpecialElementData};
+use crate::node::{CanvasData, Dirtiness, NodeFlags, ShadowRootInit, SpecialElementData};
+use crate::shadow_host::is_valid_shadow_host;
 use crate::stylo::DeviceChanges;
 use crate::util::ImageType;
 use crate::{
@@ -2075,10 +2076,10 @@ impl<'doc> DocumentMutator<'doc> {
 
     /// Attach a shadow root to `host`. The root is not a child of the host
     /// (<https://dom.spec.whatwg.org/#concept-attach-a-shadow-root>).
-    pub fn attach_shadow_root(&mut self, host: NodeId, closed: bool) -> NodeId {
+    pub fn attach_shadow_root(&mut self, host: NodeId, init: ShadowRootInit) -> NodeId {
         let id = self.doc.create_node(NodeData::ShadowRoot {
             host,
-            closed,
+            init,
             author_styles: crate::node::ShadowStyles::default(),
             adopted_stylesheets: Vec::new(),
         });
@@ -2094,6 +2095,35 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc.nodes[host].insert_damage(ALL_DAMAGE);
         self.doc.nodes[host].mark_ancestors_dirty();
         id
+    }
+
+    /// Attach the shadow root a `<template shadowrootmode>` start tag declares
+    /// and make it the template's contents, so the parser fills the shadow
+    /// tree. Returns `false` when `host` cannot take the root
+    /// (<https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead>).
+    pub fn attach_declarative_shadow_root(
+        &mut self,
+        host: NodeId,
+        template: NodeId,
+        init: ShadowRootInit,
+    ) -> bool {
+        let eligible = self.doc.nodes[host].element_data().is_some_and(|element| {
+            is_valid_shadow_host(&element.name) && element.shadow_root.is_none()
+        });
+        if !eligible {
+            return false;
+        }
+        let shadow = self.attach_shadow_root(
+            host,
+            ShadowRootInit {
+                declarative: true,
+                ..init
+            },
+        );
+        if let Some(element) = self.doc.nodes[template].element_data_mut() {
+            element.template_contents = Some(shadow);
+        }
+        true
     }
 
     /// Reparent `node_id` under `parent_id` before `before` without the

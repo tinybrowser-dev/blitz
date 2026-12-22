@@ -1155,13 +1155,29 @@ pub enum NodeData {
     ShadowRoot {
         /// The element that hosts this shadow tree.
         host: NodeId,
-        /// `true` when the mode is `"closed"`.
-        closed: bool,
+        /// The flags the root was attached with.
+        init: ShadowRootInit,
         /// Shadow-scoped `<style>` and adopted stylesheets plus their compiled cascade data.
         author_styles: ShadowStyles,
         /// Adopted stylesheets for this shadow root, in cascade order.
         adopted_stylesheets: Vec<style::stylesheets::DocumentStyleSheet>,
     },
+}
+
+/// A shadow root's own state
+/// (<https://dom.spec.whatwg.org/#interface-shadowroot>).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShadowRootInit {
+    /// `true` when the mode is `"closed"`.
+    pub closed: bool,
+    pub delegates_focus: bool,
+    pub serializable: bool,
+    pub clonable: bool,
+    /// `true` when the slot assignment is `"manual"`.
+    pub manual_slot_assignment: bool,
+    /// The parser attached the root from a `<template shadowrootmode>`, so
+    /// `attachShadow` may still claim it.
+    pub declarative: bool,
 }
 
 impl NodeData {

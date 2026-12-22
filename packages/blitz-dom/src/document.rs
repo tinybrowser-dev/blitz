@@ -300,6 +300,8 @@ pub struct BaseDocument {
     /// decides how to read a `<noscript>` element.
     /// (<https://html.spec.whatwg.org/multipage/scripting.html#the-noscript-element>)
     pub(crate) scripting_enabled: bool,
+    /// Whether the HTML parser may attach declarative shadow roots.
+    pub(crate) allow_declarative_shadow_roots: bool,
     /// Changes to the stylist [`Device`] that have been requested since the
     /// last [`resolve`](Self::resolve_frame), to be applied (coalesced into a single
     /// device rebuild) at the start of the next resolve.
@@ -943,6 +945,7 @@ impl BaseDocument {
             viewport,
             media_type,
             scripting_enabled: config.scripting_enabled,
+            allow_declarative_shadow_roots: config.allow_declarative_shadow_roots,
             pending_device_changes: DeviceChanges::empty(),
             flags: DocumentFlags::empty(),
             style_threading: config.style_threading,
@@ -1554,6 +1557,12 @@ impl BaseDocument {
         self.scripting_enabled
     }
 
+    /// Whether the HTML parser may attach declarative shadow roots.
+    /// (<https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>)
+    pub fn allow_declarative_shadow_roots(&self) -> bool {
+        self.allow_declarative_shadow_roots
+    }
+
     /// Applies a parser quirks mode unless the caller locked one in
     /// [`DocumentConfig`](crate::DocumentConfig).
     ///
@@ -2131,7 +2140,34 @@ impl BaseDocument {
         self.nodes[new_node_id].children = new_children;
         self.renumber_children_from(new_node_id, 0);
 
+        self.clone_shadow_root(node_id, new_node_id);
+
         new_node_id
+    }
+
+    /// Attach a copy of `node_id`'s clonable shadow root to `copy`
+    /// (<https://dom.spec.whatwg.org/#concept-node-clone>).
+    fn clone_shadow_root(&mut self, node_id: NodeId, copy: NodeId) {
+        let Some(shadow) = self.nodes[node_id]
+            .element_data()
+            .and_then(|element| element.shadow_root)
+        else {
+            return;
+        };
+        let NodeData::ShadowRoot { init, .. } = self.nodes[shadow].data else {
+            return;
+        };
+        if !init.clonable {
+            return;
+        }
+        let children = self.nodes[shadow].children.clone();
+        let new_children: Vec<NodeId> = children
+            .into_iter()
+            .map(|child| self.deep_clone_node(child))
+            .collect();
+        let mut mutator = self.mutate();
+        let new_shadow = mutator.attach_shadow_root(copy, init);
+        mutator.append_children(new_shadow, &new_children);
     }
 
     pub(crate) fn remove_and_drop_pe(&mut self, node_id: NodeId) -> Option<Node> {
@@ -7088,6 +7124,7 @@ mod change_tracking_tests {
 #[cfg(test)]
 mod cascade_position_tests {
     use super::*;
+    use crate::node::ShadowRootInit;
     use crate::{Attribute, UserAgentStylesheet, qual_name};
     use blitz_traits::shell::ColorScheme;
 
@@ -7367,7 +7404,7 @@ mod cascade_position_tests {
             mutator.append_children(body, &[div]);
             mutator.append_children(html, &[body]);
             mutator.append_children(root, &[html]);
-            let shadow = mutator.attach_shadow_root(div, false);
+            let shadow = mutator.attach_shadow_root(div, ShadowRootInit::default());
             let child = mutator.create_element(qual_name!("span"), vec![]);
             mutator.append_children(shadow, &[child]);
             (div, shadow, child)
@@ -7392,7 +7429,7 @@ mod cascade_position_tests {
             mutator.append_children(body, &[host]);
             mutator.append_children(html, &[body]);
             mutator.append_children(root, &[html]);
-            let shadow = mutator.attach_shadow_root(host, false);
+            let shadow = mutator.attach_shadow_root(host, ShadowRootInit::default());
             let shadow_child = mutator.create_element(qual_name!("p"), vec![]);
             mutator.append_children(shadow, &[shadow_child]);
             let light_child = mutator.create_element(qual_name!("span"), vec![]);
@@ -7555,7 +7592,7 @@ mod cascade_position_tests {
         doc.resolve_at_time_origin();
         let shadow_child = {
             let mut mutator = doc.mutate();
-            let shadow = mutator.attach_shadow_root(host, false);
+            let shadow = mutator.attach_shadow_root(host, ShadowRootInit::default());
             let shadow_child = mutator.create_element(
                 qual_name!("p"),
                 vec![Attribute {

@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 
 use blitz_dom::node::Attribute;
-use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, local_name};
+use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, ShadowRootInit, local_name};
 use html5ever::{
     QualName,
     tendril::{StrTendril, TendrilSink},
@@ -525,6 +525,38 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
         // "template contents" fragment node rather than into the element itself
         self.document_mutator
             .with_mutator(|mutr| mutr.template_contents(*target))
+    }
+
+    // https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots
+    fn allow_declarative_shadow_roots(&self, _intended_parent: &Self::Handle) -> bool {
+        self.document_mutator
+            .with_document(|doc| doc.allow_declarative_shadow_roots())
+    }
+
+    // https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inhead — a "template" start tag with a shadowrootmode.
+    fn attach_declarative_shadow(
+        &self,
+        host: &Self::Handle,
+        template: &Self::Handle,
+        attrs: &[html5ever::Attribute],
+    ) -> bool {
+        let value = |name: &str| {
+            attrs
+                .iter()
+                .find(|attr| attr.name.local.as_str() == name)
+                .map(|attr| &*attr.value)
+        };
+        let init = ShadowRootInit {
+            closed: value("shadowrootmode").is_some_and(|mode| mode.eq_ignore_ascii_case("closed")),
+            delegates_focus: value("shadowrootdelegatesfocus").is_some(),
+            serializable: value("shadowrootserializable").is_some(),
+            clonable: value("shadowrootclonable").is_some(),
+            manual_slot_assignment: value("shadowrootslotassignment")
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("manual")),
+            declarative: true,
+        };
+        self.document_mutator
+            .with_mutator(|mutr| mutr.attach_declarative_shadow_root(*host, *template, init))
     }
 
     fn same_node(&self, x: &Self::Handle, y: &Self::Handle) -> bool {
