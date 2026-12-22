@@ -1162,6 +1162,12 @@ impl DocumentMutator<'_> {
                     MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id })
                 );
             }
+            // The subtree left the `fieldset`, `select`, and `optgroup`
+            // ancestors that may have disabled it, and it may have held the
+            // fieldset's first `legend`
+            // (<https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled>).
+            self.doc.sync_disabled_subtree(node_id);
+            self.sync_disabled_children_of_fieldset(parent_id, node_is_in_document);
             self.maybe_record_node(parent_id);
             self.note_placeholder_shown(parent_id);
         }
@@ -1204,6 +1210,7 @@ impl DocumentMutator<'_> {
                 );
             }
 
+            self.sync_disabled_children_of_fieldset(parent_id, parent_is_in_doc);
             self.maybe_record_node(parent_id);
             self.note_placeholder_shown(parent_id);
         }
