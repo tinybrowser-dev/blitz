@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 
 use blitz_dom::node::Attribute;
-use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, ShadowRootInit, local_name};
+use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, ShadowRootInit, local_name, ns};
 use html5ever::{
     QualName,
     tendril::{StrTendril, TendrilSink},
@@ -79,6 +79,10 @@ pub trait DocMutator {
     /// The tree builder moved every child of `old_parent` to the end of
     /// `new_parent`, one after the other.
     fn on_children_moved(&self, _old_parent: NodeId, _new_parent: NodeId, _children: &[NodeId]) {}
+
+    /// The tree builder popped an `option` element off the stack of open elements
+    /// (<https://html.spec.whatwg.org/multipage/form-elements.html#the-option-element>, "children parsed steps").
+    fn on_option_parsed(&self, _option: NodeId) {}
 
     // https://html.spec.whatwg.org/multipage/parsing.html#the-input-stream
     fn set_current_line(&self, _line_number: u64) {}
@@ -520,19 +524,29 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
 
     // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — "Update a style block" when the `<style>` element is popped off the stack of open elements (also at EOF, when html5ever drains that stack).
     fn pop(&self, elem: &Self::Handle) {
-        let is_style = self.document_mutator.with_document(|doc| {
-            doc.get_node(*elem).is_some_and(|node| {
-                node.flags.is_in_document()
-                    && node
-                        .data
-                        .downcast_element()
-                        .is_some_and(|e| e.name.local == local_name!("style"))
-            })
+        let (is_style, is_option) = self.document_mutator.with_document(|doc| {
+            doc.get_node(*elem)
+                .filter(|node| node.flags.is_in_document())
+                .and_then(|node| node.data.downcast_element())
+                .map_or((false, false), |element| {
+                    (
+                        element.name.local == local_name!("style"),
+                        element.name.ns == ns!(html) && element.name.local == local_name!("option"),
+                    )
+                })
         });
         if is_style {
             self.document_mutator
                 .with_mutator(|mutr| mutr.record_style_node(*elem));
         }
+        if is_option {
+            self.document_mutator.on_option_parsed(*elem);
+        }
+    }
+
+    // https://html.spec.whatwg.org/multipage/form-elements.html#the-option-element — html5ever reports an `</option>` end tag here instead of through `pop`.
+    fn maybe_clone_an_option_into_selectedcontent(&self, option: &Self::Handle) {
+        self.document_mutator.on_option_parsed(*option);
     }
 
     fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {
