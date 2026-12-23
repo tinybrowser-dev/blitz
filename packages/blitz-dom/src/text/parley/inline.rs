@@ -17,12 +17,24 @@ pub(crate) struct InlineLayoutBox {
     pub kind: InlineLayoutBoxKind,
 }
 
+/// Where an inline box with no content sits in the text. It generates a box with no advance
+/// (<https://drafts.csswg.org/css-inline-3/#invisible-line-boxes>), which Parley has no item for.
+#[derive(Clone, Copy)]
+pub(crate) struct EmptyInline {
+    pub node_id: NodeId,
+    pub text_index: usize,
+    /// Whether collapsible white space before the box was still undecided at `text_index`. If
+    /// it is kept, the box comes after it.
+    pub follows_pending_space: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct TextLayout {
     pub text: String,
     pub content_widths: Option<ContentWidths>,
     pub layout: parley::layout::Layout<TextBrush>,
     pub(crate) boxes: Vec<InlineLayoutBox>,
+    pub(crate) empty_inlines: Vec<EmptyInline>,
     /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content
     /// box, as applied by `align-content`.
     pub block_offset: f32,
@@ -68,6 +80,37 @@ impl TextLayout {
             .iter()
             .find(|b| b.node_id == node_id && b.kind == InlineLayoutBoxKind::Inline)
             .map(|b| b.text_index)
+    }
+
+    /// The position of the first box with no content that `matches`, relative to the line
+    /// boxes: its inline coordinate, and the block extent of its line. A line with nothing
+    /// else on it has no height
+    /// (<https://drafts.csswg.org/css-inline-3/#invisible-line-boxes>).
+    pub(crate) fn empty_inline_position(
+        &self,
+        matches: impl Fn(NodeId) -> bool,
+    ) -> Option<(f32, f32, f32)> {
+        let empty = self
+            .empty_inlines
+            .iter()
+            .find(|empty| matches(empty.node_id))?;
+        let kept_space = self
+            .text
+            .get(empty.text_index..)
+            .filter(|_| empty.follows_pending_space)
+            .and_then(|rest| rest.chars().next())
+            .filter(|c| matches!(c, ' ' | '\u{3000}'))
+            .map_or(0, char::len_utf8);
+        let Some((line, x)) = self.layout.primary_caret(empty.text_index + kept_space) else {
+            return Some((0.0, 0.0, 0.0));
+        };
+        let metrics = line.metrics();
+        let bottom = if self.text.is_empty() {
+            metrics.block_min_coord
+        } else {
+            metrics.block_max_coord
+        };
+        Some((x, metrics.block_min_coord, bottom))
     }
 
     /// The byte index and node id of each box in document order.

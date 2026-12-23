@@ -15,8 +15,8 @@ use crate::{
     layout::list::BULLET_FONT_FAMILY,
     layout::replaced::is_replaced_box,
     node::{
-        InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, ListItemLayoutPosition, Marker,
-        TextBrush, TextLayout,
+        EmptyInline, InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, ListItemLayoutPosition,
+        Marker, TextBrush, TextLayout,
     },
     text::parley::stylo_to_parley,
 };
@@ -97,8 +97,8 @@ pub(crate) fn build_inline_layout_into(
     };
     // The marker is a separate box, so words in the content don't continue from it.
     builder.push_word_boundary();
-    let boxes = &mut text_layout.boxes;
-    boxes.clear();
+    text_layout.boxes.clear();
+    text_layout.empty_inlines.clear();
 
     // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
     // A select rendered as a drop-down box shows the label of its selected
@@ -115,7 +115,7 @@ pub(crate) fn build_inline_layout_into(
         return;
     }
 
-    build_inline_children(&mut builder, boxes, nodes, root_node);
+    build_inline_children(&mut builder, text_layout, nodes, root_node);
 
     let (text, offset_map) = builder.build_into(&mut text_layout.layout);
     text_layout.text = text;
@@ -124,24 +124,24 @@ pub(crate) fn build_inline_layout_into(
 
     fn build_inline_children(
         builder: &mut Builder,
-        boxes: &mut Vec<InlineLayoutBox>,
+        text_layout: &mut TextLayout,
         nodes: &crate::NodeTree,
         node: &crate::Node,
     ) {
         if let Some(before_id) = node.before() {
-            build_inline_layout_recursive(builder, boxes, nodes, before_id);
+            build_inline_layout_recursive(builder, text_layout, nodes, before_id);
         }
         for &child_id in node.flat_children().iter() {
-            build_inline_layout_recursive(builder, boxes, nodes, child_id);
+            build_inline_layout_recursive(builder, text_layout, nodes, child_id);
         }
         if let Some(after_id) = node.after() {
-            build_inline_layout_recursive(builder, boxes, nodes, after_id);
+            build_inline_layout_recursive(builder, text_layout, nodes, after_id);
         }
     }
 
     fn build_inline_layout_recursive(
         builder: &mut Builder,
-        boxes: &mut Vec<InlineLayoutBox>,
+        text_layout: &mut TextLayout,
         nodes: &crate::NodeTree,
         node_id: NodeId,
     ) {
@@ -185,14 +185,22 @@ pub(crate) fn build_inline_layout_into(
                         });
                         builder
                             .push_modified_span(properties.into_iter().flatten(), text_transform);
-                        build_inline_children(builder, boxes, nodes, node);
+                        build_inline_children(builder, text_layout, nodes, node);
                         builder.pop_span();
                     }
                     (DisplayOutside::Inline, DisplayInside::Flow) if !is_replaced_box(tag_name) => {
+                        let text_index = builder.text().len();
                         if *tag_name == local_name!("br") {
                             // TODO: update span id for br spans
                             builder.push_line_break(node_id.as_u64());
-                        } else if node.before().is_some()
+                            text_layout.empty_inlines.push(EmptyInline {
+                                node_id,
+                                text_index,
+                                follows_pending_space: false,
+                            });
+                            return;
+                        }
+                        if node.before().is_some()
                             || !node.flat_children().is_empty()
                             || node.after().is_some()
                         {
@@ -203,8 +211,15 @@ pub(crate) fn build_inline_layout_into(
                                     ..Default::default()
                                 });
                             builder.push_span(style, text_transform);
-                            build_inline_children(builder, boxes, nodes, node);
+                            build_inline_children(builder, text_layout, nodes, node);
                             builder.pop_span();
+                        }
+                        if builder.text().len() == text_index {
+                            text_layout.empty_inlines.push(EmptyInline {
+                                node_id,
+                                text_index,
+                                follows_pending_space: builder.has_pending_whitespace(),
+                            });
                         }
                     }
                     (_, _) => {
@@ -240,7 +255,7 @@ pub(crate) fn build_inline_layout_into(
                                 builder.push_inline_box(id, inline_box),
                             )
                         };
-                        boxes.push(InlineLayoutBox {
+                        text_layout.boxes.push(InlineLayoutBox {
                             node_id,
                             text_index,
                             kind,

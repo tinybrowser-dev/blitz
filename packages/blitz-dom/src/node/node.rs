@@ -2408,7 +2408,7 @@ impl Node {
         }
 
         // One rect per line box: the union of all of the target's fragments on that line
-        Some(layout.lines().filter_map(move |line| {
+        let line_fragment = move |line: parley::Line<'_, super::TextBrush>| {
             let line_metrics = line.metrics();
             let mut line_rect: Option<taffy::Rect<f32>> = None;
 
@@ -2453,7 +2453,21 @@ impl Node {
                 right: origin_x + rect.right / scale,
                 bottom: origin_y + rect.bottom / scale,
             })
-        }))
+        };
+        let mut fragments = layout.lines().filter_map(line_fragment).peekable();
+
+        // A box with no content still has one fragment, with no advance.
+        let empty = match fragments.peek() {
+            Some(_) => None,
+            None => inline_layout.empty_inline_position(is_in_target),
+        }
+        .map(|(x, top, bottom)| taffy::Rect {
+            left: origin_x + x / scale,
+            top: origin_y + top / scale,
+            right: origin_x + x / scale,
+            bottom: origin_y + bottom / scale,
+        });
+        Some(fragments.chain(empty))
     }
 
     /// This node's layout in physical coordinates before pixel rounding.
