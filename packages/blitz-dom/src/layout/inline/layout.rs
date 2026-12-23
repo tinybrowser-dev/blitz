@@ -907,9 +907,10 @@ impl LayoutPassState<'_> {
         // A last line that can't be stretched is centered if `text-align-last` is `justify`
         // (https://drafts.csswg.org/css-text-3/#justify-limits). Parley start-aligns it, and
         // only stretches spaces and no-break spaces.
-        let can_stretch = inline_layout.text.contains([' ', '\u{a0}']);
         let last_line_alignment = match last_line_alignment {
-            Some(parley::layout::Alignment::Justify) if !can_stretch => {
+            Some(parley::layout::Alignment::Justify)
+                if !inline_layout.text.contains([' ', '\u{a0}']) =>
+            {
                 Some(parley::layout::Alignment::Center)
             }
             alignment => alignment,
