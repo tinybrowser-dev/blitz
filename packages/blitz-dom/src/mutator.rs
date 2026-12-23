@@ -2085,6 +2085,7 @@ impl<'doc> DocumentMutator<'doc> {
                 }
                 SpecialElementData::TextInput(_) => {}
                 SpecialElementData::CheckboxInput => {}
+                SpecialElementData::Slot(_) => {}
                 #[cfg(feature = "file-input")]
                 SpecialElementData::FileInput(_) => {}
                 SpecialElementData::None => {}
@@ -2149,6 +2150,37 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc.nodes[host].insert_damage(ALL_DAMAGE);
         self.doc.nodes[host].mark_ancestors_dirty();
         id
+    }
+
+    /// Set the nodes `assign()` gave a `<slot>`
+    /// (<https://html.spec.whatwg.org/multipage/scripting.html#manually-assigned-nodes>).
+    pub fn set_manually_assigned_nodes(&mut self, slot: NodeId, nodes: Vec<NodeId>) {
+        if let Some(element) = self.doc.nodes[slot].element_data_mut() {
+            element.special_data = SpecialElementData::Slot(nodes);
+        }
+    }
+
+    /// Restyle and lay out again the nodes that entered or left `slot`: their
+    /// flat tree parent changed
+    /// (<https://drafts.csswg.org/css-scoping-1/#flat-tree>).
+    pub fn slot_assignment_changed(&mut self, slot: NodeId, nodes: &[NodeId]) {
+        self.mutations_occurred |= self
+            .doc
+            .nodes
+            .get(slot)
+            .is_some_and(|node| node.flags.is_in_document());
+        for &id in nodes {
+            let Some(node) = self.doc.nodes.get_mut(id) else {
+                continue;
+            };
+            node.insert_damage(ALL_DAMAGE);
+            node.set_restyle_hint(RestyleHint::restyle_subtree());
+            node.mark_ancestors_dirty();
+        }
+        if let Some(node) = self.doc.nodes.get_mut(slot) {
+            node.insert_damage(ALL_DAMAGE);
+            node.mark_ancestors_dirty();
+        }
     }
 
     /// Attach the shadow root a `<template shadowrootmode>` start tag declares

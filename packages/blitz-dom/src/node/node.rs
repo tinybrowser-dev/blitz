@@ -699,7 +699,11 @@ impl Node {
         })
     }
 
-    fn first_slot_with_name(&self, shadow_root_id: NodeId, desired: &str) -> Option<NodeId> {
+    fn first_slot(
+        &self,
+        shadow_root_id: NodeId,
+        matches: impl Fn(&Node) -> bool,
+    ) -> Option<NodeId> {
         let mut stack: Vec<NodeId> = self
             .with(shadow_root_id)
             .children
@@ -709,12 +713,31 @@ impl Node {
             .collect();
         while let Some(id) = stack.pop() {
             let node = self.with(id);
-            if node.is_html_slot() && node.attr(local_name!("name")).unwrap_or("") == desired {
+            if node.is_html_slot() && matches(node) {
                 return Some(id);
             }
             stack.extend(node.children.iter().rev().copied());
         }
         None
+    }
+
+    fn first_slot_with_name(&self, shadow_root_id: NodeId, desired: &str) -> Option<NodeId> {
+        self.first_slot(shadow_root_id, |slot| {
+            slot.attr(local_name!("name")).unwrap_or("") == desired
+        })
+    }
+
+    // https://html.spec.whatwg.org/multipage/scripting.html#manually-assigned-nodes
+    fn manually_assigned_nodes(&self) -> &[NodeId] {
+        match self.element_data().map(|element| &element.special_data) {
+            Some(SpecialElementData::Slot(nodes)) => nodes,
+            _ => &[],
+        }
+    }
+
+    // https://dom.spec.whatwg.org/#shadowroot-slot-assignment
+    fn has_manual_slot_assignment(&self) -> bool {
+        matches!(&self.data, NodeData::ShadowRoot { init, .. } if init.manual_slot_assignment)
     }
 
     // https://dom.spec.whatwg.org/#find-a-slot
@@ -726,6 +749,11 @@ impl Node {
         };
         let parent_id = self.parent?;
         let sr_id = self.with(parent_id).element_data()?.shadow_root?;
+        if self.with(sr_id).has_manual_slot_assignment() {
+            return self.first_slot(sr_id, |slot| {
+                slot.manually_assigned_nodes().contains(&self.id)
+            });
+        }
         self.first_slot_with_name(sr_id, desired)
     }
 
@@ -745,6 +773,18 @@ impl Node {
             }
             root_id = node.parent;
         };
+        if self.with(sr_id).has_manual_slot_assignment() {
+            return self
+                .manually_assigned_nodes()
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    self.tree()
+                        .get(id)
+                        .is_some_and(|node| node.parent == Some(host_id))
+                })
+                .collect();
+        }
         let desired = self.attr(local_name!("name")).unwrap_or("");
         if self.first_slot_with_name(sr_id, desired) != Some(self.id) {
             return Vec::new();

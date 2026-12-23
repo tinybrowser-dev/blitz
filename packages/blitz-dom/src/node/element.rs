@@ -555,6 +555,9 @@ pub enum SpecialElementData {
     /// A checkbox or radio input's widget. Its checked state is the control
     /// slot, not a copy
     CheckboxInput,
+    /// The nodes `assign()` gave a \<slot\>
+    /// (<https://html.spec.whatwg.org/multipage/scripting.html#manually-assigned-nodes>)
+    Slot(Vec<NodeId>),
     /// Selected files
     #[cfg(feature = "file-input")]
     FileInput(FileData),
@@ -574,6 +577,7 @@ impl Clone for SpecialElementData {
             Self::Canvas(data) => Self::Canvas(data.clone()),
             Self::TextInput(data) => Self::TextInput(data.clone()),
             Self::CheckboxInput => Self::CheckboxInput,
+            Self::Slot(_) => Self::None,
             #[cfg(feature = "file-input")]
             Self::FileInput(data) => Self::FileInput(data.clone()),
             Self::None => Self::None,
@@ -1530,6 +1534,7 @@ impl std::fmt::Debug for SpecialElementData {
             SpecialElementData::Canvas(_) => f.write_str("NodeSpecificData::Canvas"),
             SpecialElementData::TextInput(_) => f.write_str("NodeSpecificData::TextInput"),
             SpecialElementData::CheckboxInput => f.write_str("NodeSpecificData::CheckboxInput"),
+            SpecialElementData::Slot(_) => f.write_str("NodeSpecificData::Slot"),
             #[cfg(feature = "file-input")]
             SpecialElementData::FileInput(_) => f.write_str("NodeSpecificData::FileInput"),
             SpecialElementData::None => f.write_str("NodeSpecificData::None"),

@@ -1557,6 +1557,11 @@ impl BaseDocument {
         self.scripting_enabled
     }
 
+    /// Whether any node of this document hosts a shadow root.
+    pub fn has_shadow_roots(&self) -> bool {
+        !self.shadow_roots.is_empty()
+    }
+
     /// Whether the HTML parser may attach declarative shadow roots.
     /// (<https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>)
     pub fn allow_declarative_shadow_roots(&self) -> bool {

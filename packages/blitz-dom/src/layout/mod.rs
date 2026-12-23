@@ -543,7 +543,8 @@ impl LayoutPassState<'_> {
                         // closed and a panic here would abort the process.
                         SpecialElementData::Stylesheet(_)
                         | SpecialElementData::TextInput(_)
-                        | SpecialElementData::CheckboxInput => {
+                        | SpecialElementData::CheckboxInput
+                        | SpecialElementData::Slot(_) => {
                             tag_intrinsic_sizes(&element_data.name.local, attr_size)
                         }
                         #[cfg(feature = "file-input")]
