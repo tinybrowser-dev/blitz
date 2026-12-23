@@ -9,7 +9,7 @@ use crate::node::Node;
 use style::computed_value_flags::ComputedValueFlags;
 use style::context::CascadeInputs;
 use style::global_style_data::STYLE_THREAD_POOL;
-use style::properties::ComputedValues;
+use style::properties::{ComputedValues, PropertyDeclarationBlock};
 use style::rule_tree::RuleCascadeFlags;
 use style::selector_parser::PseudoElement;
 use style::selector_parser::RestyleDamage;
@@ -328,6 +328,29 @@ impl crate::document::BaseDocument {
         Some(self.with_style_context(|context| {
             resolve_style(context, BlitzNode(node), RuleInclusion::All, pseudo, None)
         }))
+    }
+
+    /// The computed values of `declarations` on a child of an element whose
+    /// computed values are `parent`, for script APIs that resolve a CSS value
+    /// against an element without styling a node
+    /// (<https://html.spec.whatwg.org/multipage/canvas.html#dom-context-2d-font>).
+    pub fn compute_declarations(
+        &self,
+        parent: &ComputedValues,
+        declarations: PropertyDeclarationBlock,
+    ) -> Arc<ComputedValues> {
+        style::thread_state::enter(ThreadState::LAYOUT);
+        let guards = StylesheetGuards {
+            author: &self.guard.read(),
+            ua_or_user: &self.guard.read(),
+        };
+        let computed = self.stylist.compute_for_declarations::<BlitzNode>(
+            &guards,
+            parent,
+            Arc::new(self.guard.wrap(declarations)),
+        );
+        style::thread_state::exit(ThreadState::LAYOUT);
+        computed
     }
 
     /// Run `f` with a style context for resolving an element outside the

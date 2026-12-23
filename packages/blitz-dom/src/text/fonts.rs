@@ -36,7 +36,7 @@ pub struct FaceDescriptors {
 
 impl FaceDescriptors {
     /// Reads the descriptors of an `@font-face` rule.
-    pub(crate) fn from_rule(descriptors: &style::font_face::Descriptors) -> Self {
+    pub fn from_rule(descriptors: &style::font_face::Descriptors) -> Self {
         use style::font_face::FontStyleRange;
         Self {
             weight: descriptors
