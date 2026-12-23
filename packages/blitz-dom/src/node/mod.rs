@@ -12,7 +12,9 @@ mod stylo_data;
 mod svg;
 mod text;
 
-pub(crate) use crate::text::parley::{EmptyInline, InlineLayoutBox, InlineLayoutBoxKind};
+pub(crate) use crate::text::parley::{
+    EmptyInline, InlineLayoutBox, InlineLayoutBoxKind, RelativeInline,
+};
 pub use crate::text::parley::{INLINE_BOX_CHAR, TextBrush, TextLayout, TextOffsetMap};
 pub use attributes::{Attribute, Attributes};
 #[cfg(feature = "custom-widget")]

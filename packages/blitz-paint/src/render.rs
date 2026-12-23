@@ -18,7 +18,7 @@ use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
-use crate::text::{DrawTextContext, TextPaintOptions};
+use crate::text::{DrawTextContext, LineTransforms, TextPaintOptions};
 use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
@@ -427,15 +427,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             if let Some(layout) = &cx.element.inline_layout_data {
                 let layout_box = node.final_layout();
                 let x = (layout_box.padding.left + layout_box.border.left) as f64;
-                let y = (layout_box.padding.top + layout_box.border.top) as f64
-                    + layout.block_offset as f64;
-                let text_transform =
-                    transform * Affine::translate((x * self.scale, y * self.scale));
+                let y = (layout_box.padding.top + layout_box.border.top) as f64;
+                let content_box = transform * Affine::translate((x * self.scale, y * self.scale));
                 crate::text::stroke_text(
                     scene,
                     layout.layout.lines(),
                     self.dom,
-                    text_transform,
+                    LineTransforms::of_inline_root(node, layout, content_box, self.scale),
                     TextPaintOptions {
                         scale: self.scale,
                         brush_override: Some(Color::BLACK),
@@ -1061,12 +1059,13 @@ impl ElementCx<'_, '_> {
 
             // Text keeps its unrounded position; only box edges are snapped to whole pixels.
             let subpixel_offset = text_layout.content_box_subpixel_offset;
-            let pos = Point {
-                x: pos.x + subpixel_offset.x as f64,
-                y: pos.y + subpixel_offset.y as f64 + text_layout.block_offset as f64,
-            };
-            let transform =
-                self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
+            let content_box = self.transform
+                * Affine::translate((
+                    (pos.x + subpixel_offset.x as f64) * self.scale,
+                    (pos.y + subpixel_offset.y as f64) * self.scale,
+                ));
+            let transforms =
+                LineTransforms::of_inline_root(self.node, text_layout, content_box, self.scale);
 
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
@@ -1074,7 +1073,7 @@ impl ElementCx<'_, '_> {
                 scene,
                 text_layout.layout.lines(),
                 self.context.dom,
-                transform,
+                transforms,
                 self.node.id,
             );
 
@@ -1083,7 +1082,8 @@ impl ElementCx<'_, '_> {
                 crate::text::draw_text_selection(
                     scene,
                     &text_layout.layout,
-                    transform,
+                    self.context.dom,
+                    transforms,
                     sel_start,
                     sel_end,
                 );
@@ -1095,7 +1095,7 @@ impl ElementCx<'_, '_> {
                 scene,
                 text_layout.layout.lines(),
                 self.context.dom,
-                transform,
+                transforms,
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
@@ -1170,7 +1170,7 @@ impl ElementCx<'_, '_> {
                 scene,
                 input_data.editor.try_layout().unwrap().lines(),
                 self.context.dom,
-                transform,
+                LineTransforms::horizontal(transform),
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
@@ -1230,7 +1230,7 @@ impl ElementCx<'_, '_> {
                 scene,
                 layout.lines(),
                 self.context.dom,
-                transform,
+                LineTransforms::horizontal(transform),
                 TextPaintOptions {
                     scale: self.scale,
                     brush_override: None,
@@ -1277,8 +1277,7 @@ impl ElementCx<'_, '_> {
                 let child_transform = if child.position() == Position::Fixed
                     && Some(self.node.id) == self.context.root_element_id
                 {
-                    let scroll =
-                        paint_scroll_offset(self.context.dom.as_ref().viewport_scroll());
+                    let scroll = paint_scroll_offset(self.context.dom.as_ref().viewport_scroll());
                     parent_style_transform.pre_translate(kurbo::Vec2 {
                         x: scroll.x * self.scale,
                         y: scroll.y * self.scale,

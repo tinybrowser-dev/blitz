@@ -14,7 +14,9 @@ use style::values::computed::{
 use style::values::generics::text::{GenericTextDecorationInset, GenericTextDecorationLength};
 
 use crate::color::{Color, ToColorColor as _};
-use crate::text::{RunRecord, TextPaintOptions, draw_glyph_run, glyph_run_rect, glyph_runs};
+use crate::text::{
+    LineTransforms, RunRecord, TextPaintOptions, draw_glyph_run, glyph_run_rect, glyph_runs,
+};
 
 /// Per-font-face cache of the OS/2 `usWinAscent / unitsPerEm` ratio, keyed by the font
 /// blob's unique id and face index. `None` is cached for fonts without a usable OS/2 or
@@ -143,6 +145,7 @@ pub(crate) fn resolve_decoration_entry(
     node_id: NodeId,
     parent: Option<&DecorationStackEntry>,
     scale: f64,
+    transforms: LineTransforms<'_>,
 ) -> DecorationStackEntry {
     let Some(styles) = doc.get_node(node_id).and_then(|node| node.primary_styles()) else {
         return DecorationStackEntry {
@@ -169,10 +172,12 @@ pub(crate) fn resolve_decoration_entry(
             .0
             .iter()
             .map(|shadow| ResolvedTextShadow {
-                offset: Vec2::new(
+                // The offset is physical, whichever way the line runs
+                // (https://drafts.csswg.org/css-writing-modes-4/#physical-only).
+                offset: transforms.physical_to_line(Vec2::new(
                     shadow.horizontal.px() as f64 * scale,
                     shadow.vertical.px() as f64 * scale,
-                ),
+                )),
                 // CSS specifies the blur as a radius approximating a Gaussian with a
                 // standard deviation of half that radius.
                 std_dev: shadow.blur.px() as f64 * scale / 2.0,
@@ -250,6 +255,16 @@ pub(crate) struct DecorationRunGeometry {
     pub(crate) css_font_size: f64,
 }
 
+/// A shadow of runs of one line, for the decorations drawn along them.
+#[derive(Clone, Copy)]
+pub(crate) struct RunShadow<'a> {
+    shadow: &'a ResolvedTextShadow,
+    /// The extent of the runs, before `offset`.
+    clip: Rect,
+    /// How far relative positioning moves the runs.
+    offset: Vec2,
+}
+
 /// A decoration accumulated across the runs of a single line for one decorating box.
 ///
 /// The `text-decoration-*` properties describe the whole box, so we gather the horizontal
@@ -258,6 +273,8 @@ pub(crate) struct DecorationRunGeometry {
 pub(crate) struct LineDecoration {
     pub(crate) node_id: NodeId,
     pub(crate) deco: ResolvedDecoration,
+    /// How far relative positioning moves the runs it is drawn along.
+    pub(crate) offset: Vec2,
     pub(crate) min_x: f64,
     pub(crate) max_x: f64,
     /// Geometry from a run whose innermost node is the decorating box itself.
@@ -460,6 +477,8 @@ fn draw_decoration_line<S: PaintScene>(
 
 /// Paint the decorations accumulated for one line, one line per decorating box.
 ///
+/// Each decoration is drawn along its runs, moved with them by relative positioning.
+///
 /// When `shadow` is set, the decorations are drawn as that text shadow: offset, in the
 /// shadow colour and clipped to the given rect (the extent of the shadowed runs), since a
 /// decoration takes the `text-shadow` of the text it is drawn under, as in Blink and Gecko.
@@ -472,7 +491,7 @@ pub(crate) fn flush_line_decorations(
     win_ascent_ratios: &mut WinAscentCache,
     inline_root_id: NodeId,
     line_baseline: f32,
-    shadow: Option<(&ResolvedTextShadow, Rect)>,
+    shadow: Option<RunShadow<'_>>,
 ) {
     let TextPaintOptions {
         scale,
@@ -480,7 +499,7 @@ pub(crate) fn flush_line_decorations(
         ..
     } = options;
     let (transform, brush_override) = match shadow {
-        Some((shadow, _)) => (
+        Some(RunShadow { shadow, .. }) => (
             transform * Affine::translate(shadow.offset),
             Some(shadow.color),
         ),
@@ -489,12 +508,13 @@ pub(crate) fn flush_line_decorations(
     // Draw innermost boxes first so ancestors' decorations paint on top, matching the
     // per-run drawing order this replaced (`stack.iter().rev()`).
     for acc in deco_boxes.iter().rev() {
-        let shadow_clip = shadow.map(|(_, clip)| clip);
-        if let Some(clip) = shadow_clip
-            && (acc.max_x <= clip.x0 || acc.min_x >= clip.x1)
+        let shadow_clip = shadow.map(|shadow| shadow.clip);
+        if let Some(RunShadow { clip, offset, .. }) = shadow
+            && (acc.offset != offset || acc.max_x <= clip.x0 || acc.min_x >= clip.x1)
         {
             continue;
         }
+        let transform = transform * Affine::translate(acc.offset);
 
         let deco = &acc.deco;
         // Prefer the decorating box's own font; fall back to the first run it covers.
@@ -687,20 +707,22 @@ pub(crate) fn draw_line_text_shadows(
 
     let mut start = 0;
     while start < run_records.len() {
+        let offset = run_records[start].offset;
         let Some(shadow_list) = &run_records[start].shadows else {
             start += 1;
             continue;
         };
 
-        // The batch: this run plus following runs with the same shadow list.
+        // The batch: this run plus following runs with the same shadow list and offset.
         let end = start
             + run_records[start..]
                 .iter()
                 .take_while(|record| {
-                    record
-                        .shadows
-                        .as_ref()
-                        .is_some_and(|list| Arc::ptr_eq(list, shadow_list))
+                    record.offset == offset
+                        && record
+                            .shadows
+                            .as_ref()
+                            .is_some_and(|list| Arc::ptr_eq(list, shadow_list))
                 })
                 .count();
         let batch = || glyph_runs(line).skip(start).take(end - start);
@@ -711,9 +733,9 @@ pub(crate) fn draw_line_text_shadows(
             .unwrap_or(Rect::ZERO);
         // Decorations drawn under these runs are shadowed with them, clipped to the runs'
         // horizontal extent. The vertical extent is generous to cover any decoration style.
-        let has_decorations = deco_boxes
-            .iter()
-            .any(|acc| acc.max_x > glyph_bounds.x0 && acc.min_x < glyph_bounds.x1);
+        let has_decorations = deco_boxes.iter().any(|acc| {
+            acc.offset == offset && acc.max_x > glyph_bounds.x0 && acc.min_x < glyph_bounds.x1
+        });
         let deco_clip = Rect::new(
             glyph_bounds.x0,
             line_metrics.block_min_coord as f64 - line_height,
@@ -726,6 +748,7 @@ pub(crate) fn draw_line_text_shadows(
             glyph_bounds
         };
 
+        let run_transform = transform * Affine::translate(offset);
         for shadow in shadow_list.iter().rev() {
             if shadow.color.components[3] <= 0.0 {
                 continue;
@@ -742,14 +765,14 @@ pub(crate) fn draw_line_text_shadows(
                     Fill::NonZero,
                     Mix::Normal,
                     1.0,
-                    transform,
+                    run_transform,
                     &clip,
                     Some(filter),
                     None,
                 );
             }
 
-            let shadow_transform = transform * Affine::translate(shadow.offset);
+            let shadow_transform = run_transform * Affine::translate(shadow.offset);
             for run in batch() {
                 draw_glyph_run(scene, &run, shadow.color, shadow_transform, options.hint);
             }
@@ -762,7 +785,11 @@ pub(crate) fn draw_line_text_shadows(
                     win_ascent_ratios,
                     inline_root_id,
                     line_baseline,
-                    Some((shadow, deco_clip)),
+                    Some(RunShadow {
+                        shadow,
+                        clip: deco_clip,
+                        offset,
+                    }),
                 );
             }
 

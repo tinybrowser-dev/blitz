@@ -150,6 +150,14 @@ pub struct Node {
 unsafe impl Send for Node {}
 unsafe impl Sync for Node {}
 
+/// The side of the content box that lines running down the page stack from
+/// (<https://drafts.csswg.org/css-writing-modes-4/#block-flow>).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerticalLines {
+    FromLeft,
+    FromRight,
+}
+
 /// Selector matching on different Stylo workers can set bits on the same node.
 #[derive(Default)]
 pub struct AtomicSelectorFlags(AtomicUsize);
@@ -2113,22 +2121,11 @@ impl Node {
             let y = y - content_box_offset.y;
             let element_data = &self.element_data().unwrap();
             if let Some(ild) = element_data.inline_layout_data.as_ref() {
-                let layout = &ild.layout;
-                let scale = layout.scale();
-                let y = y - ild.block_offset;
-
-                #[cfg(feature = "writing-mode")]
-                let is_vertical = self.layout_data().writing_mode.swaps_axes();
-                #[cfg(not(feature = "writing-mode"))]
-                let is_vertical = false;
-                let scaled_y = y * scale;
                 // https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint
                 if !clips_point
-                    && (is_vertical || (0.0..=layout.height()).contains(&scaled_y))
-                    && let Some((cluster, _side)) =
-                        Cluster::from_point_exact(layout, x * scale, scaled_y)
+                    && let Some((node_id, _)) =
+                        self.inline_box_at(ild, self.content_box_point_to_line(x, y))
                 {
-                    let node_id = cluster.style().brush.id;
                     if let Some(text_node) = self.tree().get(node_id)
                         && !text_node.primary_styles().is_some_and(|style| {
                             style.clone_pointer_events() == PointerEvents::None
@@ -2159,6 +2156,35 @@ impl Node {
         }
     }
 
+    /// The inline box whose text is at `point`, in the axes of the lines of this inline root,
+    /// and how far relative positioning moved it there. A relatively positioned box is painted
+    /// over the text it is moved onto.
+    fn inline_box_at(
+        &self,
+        text_layout: &super::TextLayout,
+        point: taffy::Point<f32>,
+    ) -> Option<(NodeId, taffy::Point<f32>)> {
+        let layout = &text_layout.layout;
+        let scale = layout.scale();
+        text_layout
+            .relative_inlines
+            .iter()
+            .rev()
+            .map(|inline| inline.offset)
+            .chain([taffy::Point::ZERO])
+            .find_map(|offset| {
+                let x = (point.x - offset.x) * scale;
+                let y = (point.y - offset.y - text_layout.block_offset) * scale;
+                if !(0.0..=layout.height()).contains(&y) {
+                    return None;
+                }
+                let (cluster, _side) = Cluster::from_point_exact(layout, x, y)?;
+                let node_id = cluster.style().brush.id;
+                let node = self.tree().get(node_id)?;
+                (text_layout.relative_offset(node) == offset).then_some((node_id, offset))
+            })
+    }
+
     /// Find the inline root ancestor of this node (or self if this is an inline root).
     /// Returns None if no inline root ancestor exists. A node whose box is gone keeps the
     /// key of the anonymous block that held it, which resolves to nothing once freed.
@@ -2185,7 +2211,14 @@ impl Node {
         let inline_layout = element_data.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
         let scale = layout.scale();
-        let y = y - inline_layout.block_offset;
+        let point = self.content_box_point_to_line(x, y);
+        let moved = self
+            .inline_box_at(inline_layout, point)
+            .map_or(taffy::Point::ZERO, |(_, offset)| offset);
+        let (x, y) = (
+            point.x - moved.x,
+            point.y - moved.y - inline_layout.block_offset,
+        );
 
         // Use Parley's cluster hit testing (from_point is more forgiving than from_point_exact)
         let (cluster, side) = Cluster::from_point(layout, x * scale, y * scale)?;
@@ -2385,10 +2418,28 @@ impl Node {
             }
         };
 
-        let root_layout = inline_root.unrounded_layout();
+        let root_layout = self.physical_unrounded_layout(inline_root);
         let content_box_inset = root_layout.padding + root_layout.border;
-        let origin_x = content_box_inset.left;
-        let origin_y = content_box_inset.top + inline_layout.block_offset;
+        let content_box_width = root_layout.content_box_width();
+        let block_offset = inline_layout.block_offset;
+        let relative = inline_layout.relative_offset(self);
+        let to_border_box = move |line_relative: taffy::Rect<f32>| {
+            let rect = inline_root.line_rect_to_content_box(
+                taffy::Rect {
+                    left: relative.x + line_relative.left / scale,
+                    top: relative.y + block_offset + line_relative.top / scale,
+                    right: relative.x + line_relative.right / scale,
+                    bottom: relative.y + block_offset + line_relative.bottom / scale,
+                },
+                content_box_width,
+            );
+            taffy::Rect {
+                left: content_box_inset.left + rect.left,
+                top: content_box_inset.top + rect.top,
+                right: content_box_inset.left + rect.right,
+                bottom: content_box_inset.top + rect.bottom,
+            }
+        };
 
         fn union(acc: &mut Option<taffy::Rect<f32>>, left: f32, top: f32, right: f32, bottom: f32) {
             *acc = Some(match *acc {
@@ -2447,12 +2498,7 @@ impl Node {
                 }
             }
 
-            line_rect.map(|rect| taffy::Rect {
-                left: origin_x + rect.left / scale,
-                top: origin_y + rect.top / scale,
-                right: origin_x + rect.right / scale,
-                bottom: origin_y + rect.bottom / scale,
-            })
+            line_rect.map(to_border_box)
         };
         let mut fragments = layout.lines().filter_map(line_fragment).peekable();
 
@@ -2461,13 +2507,69 @@ impl Node {
             Some(_) => None,
             None => inline_layout.empty_inline_position(is_in_target),
         }
-        .map(|(x, top, bottom)| taffy::Rect {
-            left: origin_x + x / scale,
-            top: origin_y + top / scale,
-            right: origin_x + x / scale,
-            bottom: origin_y + bottom / scale,
+        .map(|(x, top, bottom)| {
+            to_border_box(taffy::Rect {
+                left: x,
+                top,
+                right: x,
+                bottom,
+            })
         });
         Some(fragments.chain(empty))
+    }
+
+    /// Whether the lines of this inline root run down the page, and if so
+    /// whether they stack from its right edge
+    /// (<https://drafts.csswg.org/css-writing-modes-4/#block-flow>).
+    pub fn vertical_lines(&self) -> Option<VerticalLines> {
+        #[cfg(feature = "writing-mode")]
+        {
+            let wm = self.layout_data().writing_mode;
+            wm.swaps_axes().then(|| {
+                if wm.block_left_is_end() {
+                    VerticalLines::FromRight
+                } else {
+                    VerticalLines::FromLeft
+                }
+            })
+        }
+        #[cfg(not(feature = "writing-mode"))]
+        None
+    }
+
+    /// Maps a rect in the axes of this inline root's lines (x along a line, y
+    /// across the lines) to its content box, `content_box_width` wide.
+    fn line_rect_to_content_box(
+        &self,
+        rect: taffy::Rect<f32>,
+        content_box_width: f32,
+    ) -> taffy::Rect<f32> {
+        let (left, right) = match self.vertical_lines() {
+            None => return rect,
+            Some(VerticalLines::FromLeft) => (rect.top, rect.bottom),
+            Some(VerticalLines::FromRight) => (
+                content_box_width - rect.bottom,
+                content_box_width - rect.top,
+            ),
+        };
+        taffy::Rect {
+            left,
+            right,
+            top: rect.left,
+            bottom: rect.right,
+        }
+    }
+
+    /// Maps a point in this inline root's content box to the axes of its lines.
+    fn content_box_point_to_line(&self, x: f32, y: f32) -> taffy::Point<f32> {
+        match self.vertical_lines() {
+            None => taffy::Point { x, y },
+            Some(VerticalLines::FromLeft) => taffy::Point { x: y, y: x },
+            Some(VerticalLines::FromRight) => taffy::Point {
+                x: y,
+                y: self.final_layout().content_box_width() - x,
+            },
+        }
     }
 
     /// This node's layout in physical coordinates before pixel rounding.

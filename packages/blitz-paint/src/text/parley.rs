@@ -1,8 +1,13 @@
 use anyrender::{AntiAliasing, GlyphPixelSnap, PaintScene};
 use blitz_dom::CopyStyleGetters;
-use blitz_dom::{BaseDocument, NodeId, node::TextBrush};
-use kurbo::{Affine, Rect};
-use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
+use blitz_dom::{
+    BaseDocument, NodeId,
+    node::{Node, TextBrush, TextLayout, VerticalLines},
+};
+use kurbo::{Affine, Rect, Vec2};
+use parley::{
+    Affinity, Cursor, GlyphRun, Layout, Line, LineMetrics, PositionedLayoutItem, Selection,
+};
 use peniko::Fill;
 use std::sync::Arc;
 
@@ -13,6 +18,88 @@ use crate::text_decorations::{
     resolve_decoration_entry,
 };
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
+
+/// Places the lines of an inline layout in its content box, in device pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct LineTransforms<'a> {
+    content_box: Affine,
+    vertical: Option<VerticalLines>,
+    content_box_width: f64,
+    block_offset: f64,
+    scale: f64,
+    /// The text layout whose relatively positioned inline boxes move their runs.
+    text_layout: Option<&'a TextLayout>,
+}
+
+impl<'a> LineTransforms<'a> {
+    /// Lines that run across the page, whose first one starts at the origin of `transform`.
+    pub(crate) fn horizontal(transform: Affine) -> Self {
+        Self {
+            content_box: transform,
+            vertical: None,
+            content_box_width: 0.0,
+            block_offset: 0.0,
+            scale: 1.0,
+            text_layout: None,
+        }
+    }
+
+    /// The lines of `inline_root`, whose content box starts at the origin of `content_box`.
+    pub(crate) fn of_inline_root(
+        inline_root: &Node,
+        text_layout: &'a TextLayout,
+        content_box: Affine,
+        scale: f64,
+    ) -> Self {
+        Self {
+            content_box,
+            vertical: inline_root.vertical_lines(),
+            content_box_width: inline_root.final_layout().content_box_width() as f64 * scale,
+            block_offset: text_layout.block_offset as f64 * scale,
+            scale,
+            text_layout: Some(text_layout),
+        }
+    }
+
+    /// How far relative positioning moves the runs of the inline box `node_id`, in the axes a
+    /// line is drawn in.
+    fn relative_offset(&self, doc: &BaseDocument, node_id: NodeId) -> Vec2 {
+        let (Some(text_layout), Some(node)) = (self.text_layout, doc.get_node(node_id)) else {
+            return Vec2::ZERO;
+        };
+        let offset = text_layout.relative_offset(node);
+        let across = match self.vertical {
+            None | Some(VerticalLines::FromRight) => offset.y,
+            Some(VerticalLines::FromLeft) => -offset.y,
+        };
+        Vec2::new(offset.x as f64, across as f64) * self.scale
+    }
+
+    /// Turns a physical offset into the axes a line is drawn in.
+    pub(crate) fn physical_to_line(&self, offset: Vec2) -> Vec2 {
+        match self.vertical {
+            None => offset,
+            Some(VerticalLines::FromLeft | VerticalLines::FromRight) => {
+                Vec2::new(offset.y, -offset.x)
+            }
+        }
+    }
+
+    /// The transform of one line. A line that runs down the page is typeset
+    /// sideways, turned 90 degrees clockwise, on whichever side the lines
+    /// stack from
+    /// (<https://drafts.csswg.org/css-writing-modes-4/#text-orientation>).
+    pub(crate) fn of(&self, line: &LineMetrics) -> Affine {
+        let line_over = match self.vertical {
+            None => return self.content_box * Affine::translate((0.0, self.block_offset)),
+            Some(VerticalLines::FromRight) => self.content_box_width - self.block_offset,
+            Some(VerticalLines::FromLeft) => {
+                self.block_offset + (line.block_min_coord + line.block_max_coord) as f64
+            }
+        };
+        self.content_box * Affine::new([0.0, 1.0, -1.0, 0.0, line_over, 0.0])
+    }
+}
 
 /// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
 ///
@@ -27,10 +114,11 @@ pub(crate) fn draw_inline_backgrounds<'a>(
     scene: &mut impl PaintScene,
     lines: impl Iterator<Item = Line<'a, TextBrush>>,
     doc: &BaseDocument,
-    transform: Affine,
+    transforms: LineTransforms<'_>,
     inline_root_id: NodeId,
 ) {
     for line in lines {
+        let transform = transforms.of(line.metrics());
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                 continue;
@@ -61,7 +149,7 @@ pub(crate) fn draw_inline_backgrounds<'a>(
             let baseline = glyph_run.baseline() as f64;
             let y0 = baseline - metrics.ascent as f64;
             let y1 = baseline + metrics.descent as f64;
-            let rect = Rect::new(x, y0, x + w, y1);
+            let rect = Rect::new(x, y0, x + w, y1) + transforms.relative_offset(doc, node_id);
 
             scene.fill(
                 Fill::NonZero,
@@ -80,6 +168,8 @@ pub(crate) fn draw_inline_backgrounds<'a>(
 pub(crate) struct RunRecord {
     pub(crate) fill_color: Color,
     pub(crate) shadows: Option<Arc<[ResolvedTextShadow]>>,
+    /// How far relative positioning moves the run.
+    pub(crate) offset: Vec2,
 }
 
 /// Reusable scratch storage for drawing text across all inline formatting contexts in a
@@ -104,7 +194,7 @@ pub(crate) fn stroke_text<'a>(
     scene: &mut impl PaintScene,
     lines: impl Iterator<Item = Line<'a, TextBrush>>,
     doc: &BaseDocument,
-    transform: Affine,
+    transforms: LineTransforms<'_>,
     options: TextPaintOptions,
     inline_root_id: NodeId,
     context: &mut DrawTextContext,
@@ -114,6 +204,8 @@ pub(crate) fn stroke_text<'a>(
         brush_override,
         hint,
     } = options;
+    // Hinting fits glyphs to the pixel rows of an upright baseline.
+    let hint = hint && transforms.vertical.is_none();
     let DrawTextContext {
         stack,
         path_scratch,
@@ -134,6 +226,7 @@ pub(crate) fn stroke_text<'a>(
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
     for line in lines {
+        let transform = transforms.of(line.metrics());
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -180,7 +273,7 @@ pub(crate) fn stroke_text<'a>(
                 .count();
             stack.truncate(shared);
             for &node_id in &path_scratch[shared..] {
-                let entry = resolve_decoration_entry(doc, node_id, stack.last(), scale);
+                let entry = resolve_decoration_entry(doc, node_id, stack.last(), scale, transforms);
                 stack.push(entry);
             }
 
@@ -195,9 +288,11 @@ pub(crate) fn stroke_text<'a>(
             let fill_color = brush_override.unwrap_or(fill_color);
             let shadows = shadows.filter(|_| brush_override.is_none());
             line_has_shadows |= shadows.is_some();
+            let offset = transforms.relative_offset(doc, style.brush.id);
             run_records.push(RunRecord {
                 fill_color,
                 shadows,
+                offset,
             });
 
             // Accumulate this run's contribution to each decorating box on its ancestor
@@ -223,12 +318,18 @@ pub(crate) fn stroke_text<'a>(
                 if entry.decoration.is_none() {
                     continue;
                 }
-                let idx = match deco_boxes.iter().position(|d| d.node_id == entry.node_id) {
+                // Decorations move with the text they are drawn along
+                // (https://drafts.csswg.org/css-text-decor-4/#line-decoration).
+                let existing = deco_boxes
+                    .iter()
+                    .position(|d| d.node_id == entry.node_id && d.offset == offset);
+                let idx = match existing {
                     Some(idx) => idx,
                     None => {
                         deco_boxes.push(LineDecoration {
                             node_id: entry.node_id,
                             deco: entry.decoration.clone().unwrap(),
+                            offset,
                             min_x: f64::INFINITY,
                             max_x: f64::NEG_INFINITY,
                             own: None,
@@ -255,6 +356,7 @@ pub(crate) fn stroke_text<'a>(
                 let acc = composing.get_or_insert_with(|| LineDecoration {
                     node_id: run_node_id,
                     deco: ResolvedDecoration::composition_underline(fill_color),
+                    offset,
                     min_x: f64::INFINITY,
                     max_x: f64::NEG_INFINITY,
                     own: None,
@@ -282,6 +384,7 @@ pub(crate) fn stroke_text<'a>(
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+            let transform = transform * Affine::translate(record.offset);
             draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
         }
 
@@ -393,7 +496,8 @@ pub(crate) fn glyph_run_rect(glyph_run: &GlyphRun<'_, TextBrush>) -> Rect {
 pub(crate) fn draw_text_selection(
     scene: &mut impl PaintScene,
     layout: &Layout<TextBrush>,
-    transform: Affine,
+    doc: &BaseDocument,
+    transforms: LineTransforms<'_>,
     selection_start: usize,
     selection_end: usize,
 ) {
@@ -401,16 +505,39 @@ pub(crate) fn draw_text_selection(
     let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
     let selection = Selection::new(anchor, focus);
 
-    selection.geometry_with(layout, |rect, _line_idx| {
-        let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
-        scene.fill(
-            Fill::NonZero,
-            transform,
-            SELECTION_COLOR,
-            None,
-            &rect,
-            AntiAliasing::Enabled,
-        );
+    selection.geometry_with(layout, |rect, line_idx| {
+        let Some(line) = layout.get(line_idx) else {
+            return;
+        };
+        let transform = transforms.of(line.metrics());
+        let mut fill = |x0: f64, x1: f64, offset: Vec2| {
+            if x0 < x1 {
+                let rect = Rect::new(x0, rect.y0, x1, rect.y1) + offset;
+                scene.fill(
+                    Fill::NonZero,
+                    transform,
+                    SELECTION_COLOR,
+                    None,
+                    &rect,
+                    AntiAliasing::Enabled,
+                );
+            }
+        };
+        // The highlight follows the runs that relative positioning moves.
+        let mut start = rect.x0;
+        for glyph_run in glyph_runs(&line) {
+            let offset = transforms.relative_offset(doc, glyph_run.style().brush.id);
+            let run_x0 = glyph_run.offset() as f64;
+            let run_x1 = run_x0 + glyph_run.advance() as f64;
+            if offset == Vec2::ZERO || run_x1 <= start || run_x0 >= rect.x1 {
+                continue;
+            }
+            fill(start, run_x0, Vec2::ZERO);
+            let end = run_x1.min(rect.x1);
+            fill(run_x0.max(start), end, offset);
+            start = end;
+        }
+        fill(start, rect.x1, Vec2::ZERO);
     });
 }
 

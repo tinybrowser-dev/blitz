@@ -2,6 +2,7 @@ use blitz_traits::node_id::NodeId;
 use parley::ContentWidths;
 
 use super::TextBrush;
+use crate::node::Node;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InlineLayoutBoxKind {
@@ -26,6 +27,21 @@ pub(crate) struct EmptyInline {
     /// Whether collapsible white space before the box was still undecided at `text_index`. If
     /// it is kept, the box comes after it.
     pub follows_pending_space: bool,
+    /// Whether the box has white space of its own that collapsed into that pending space. It
+    /// then ends the line that space ends, rather than starting the next one
+    /// (<https://drafts.csswg.org/css-text-3/#white-space-phase-1>).
+    pub holds_collapsed_space: bool,
+}
+
+/// An inline box with `position: relative`.
+#[derive(Clone, Copy)]
+pub(crate) struct RelativeInline {
+    pub node_id: NodeId,
+    /// How far the content of the box is moved from where the lines place it, including by the
+    /// relatively positioned inline boxes around it, in CSS px in the axes of the lines
+    /// (<https://drafts.csswg.org/css-position-3/#relpos-insets>). Set by each
+    /// `RunMode::PerformLayout` run of inline layout.
+    pub offset: taffy::Point<f32>,
 }
 
 #[derive(Clone, Default)]
@@ -35,6 +51,8 @@ pub struct TextLayout {
     pub layout: parley::layout::Layout<TextBrush>,
     pub(crate) boxes: Vec<InlineLayoutBox>,
     pub(crate) empty_inlines: Vec<EmptyInline>,
+    /// In document order, so that a box comes after the ones around it.
+    pub(crate) relative_inlines: Vec<RelativeInline>,
     /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content
     /// box, as applied by `align-content`.
     pub block_offset: f32,
@@ -101,8 +119,16 @@ impl TextLayout {
             .and_then(|rest| rest.chars().next())
             .filter(|c| matches!(c, ' ' | '\u{3000}'))
             .map_or(0, char::len_utf8);
-        let Some((line, x)) = self.layout.primary_caret(empty.text_index + kept_space) else {
+        let before = self.layout.primary_caret(empty.text_index);
+        let after = self.layout.primary_caret(empty.text_index + kept_space);
+        let (Some(before), Some(after)) = (before, after) else {
             return Some((0.0, 0.0, 0.0));
+        };
+        let wraps_after_space = before.0.text_range().start != after.0.text_range().start;
+        let (line, x) = if empty.holds_collapsed_space && wraps_after_space {
+            before
+        } else {
+            after
         };
         let metrics = line.metrics();
         let bottom = if self.text.is_empty() {
@@ -111,6 +137,24 @@ impl TextLayout {
             metrics.block_max_coord
         };
         Some((x, metrics.block_min_coord, bottom))
+    }
+
+    /// How far relative positioning moves the content of `node`, an inline box of this layout,
+    /// from where the lines place it, in CSS px in the axes of the lines.
+    pub fn relative_offset(&self, node: &Node) -> taffy::Point<f32> {
+        if self.relative_inlines.is_empty() {
+            return taffy::Point::ZERO;
+        }
+        std::iter::successors(Some(node), |node| {
+            node.flat_parent().map(|id| node.with(id))
+        })
+        .take_while(|node| !node.flags.is_inline_root())
+        .find_map(|node| {
+            self.relative_inlines
+                .iter()
+                .find(|inline| inline.node_id == node.id)
+        })
+        .map_or(taffy::Point::ZERO, |inline| inline.offset)
     }
 
     /// The byte index and node id of each box in document order.

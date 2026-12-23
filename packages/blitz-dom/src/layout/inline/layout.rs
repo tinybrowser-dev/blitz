@@ -140,12 +140,7 @@ fn slot_line_advance(slot_width: f32, scale: f32, slack: f32, layout_advance: f3
 fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack: f32) {
     // With huge insets, f32 rounding can make the slot slightly wider than the layout
     let layout_advance = state.layout_max_advance();
-    state.set_line_max_advance(slot_line_advance(
-        slot.width,
-        scale,
-        slack,
-        layout_advance,
-    ));
+    state.set_line_max_advance(slot_line_advance(slot.width, scale, slack, layout_advance));
     state.set_line_x(slot.x * scale);
     state.set_line_y((slot.y * scale) as f64);
 }
@@ -346,6 +341,44 @@ impl LayoutPassState<'_> {
                     &mut root_ctx,
                 )
             }
+        }
+    }
+
+    /// How far `position: relative` moves `node` in an inline container with the given content
+    /// box size and direction (<https://drafts.csswg.org/css-position-3/#relpos-insets>).
+    fn relative_inset(
+        &self,
+        node: &crate::Node,
+        container_size: taffy::Size<f32>,
+        container_direction: Direction,
+    ) -> taffy::Point<f32> {
+        let style = self.child_layout_style(node);
+        if style.position() != taffy::Position::Relative {
+            return taffy::Point::ZERO;
+        }
+        let inset = style.inset();
+        let left = inset
+            .left
+            .maybe_resolve(container_size.width, resolve_calc_value);
+        let right = inset
+            .right
+            .maybe_resolve(container_size.width, resolve_calc_value)
+            .map(|x: f32| -x);
+        let top = inset
+            .top
+            .maybe_resolve(container_size.height, resolve_calc_value);
+        let bottom = inset
+            .bottom
+            .maybe_resolve(container_size.height, resolve_calc_value)
+            .map(|y: f32| -y);
+        taffy::Point {
+            x: if container_direction == Direction::Rtl {
+                right.or(left)
+            } else {
+                left.or(right)
+            }
+            .unwrap_or(0.0),
+            y: top.or(bottom).unwrap_or(0.0),
         }
     }
 
@@ -1175,6 +1208,18 @@ impl LayoutPassState<'_> {
         // builds every glyph run on it, so lines are only walked when there are boxes to find.
         let mut span_cb_flags = StyleFlags::empty();
         if perform_layout {
+            // Relative insets resolve against the containing block (the content box of the inline
+            // container).
+            let container_content_size = final_size - content_box_inset.sum_axes();
+            for index in 0..inline_layout.relative_inlines.len() {
+                let node = &self.nodes[inline_layout.relative_inlines[index].node_id];
+                let outer = node.flat_parent().map_or(taffy::Point::ZERO, |parent| {
+                    inline_layout.relative_offset(&self.nodes[parent])
+                });
+                let inset = self.relative_inset(node, container_content_size, container_direction);
+                inline_layout.relative_inlines[index].offset = outer + inset;
+            }
+
             let has_inline_boxes = inline_layout.layout.inline_boxes().len() > 0;
             let lines = has_inline_boxes.then(|| inline_layout.layout.lines());
             for line in lines.into_iter().flatten() {
@@ -1192,29 +1237,15 @@ impl LayoutPassState<'_> {
                             .margin()
                             .resolve_or_zero(child_inputs.parent_size, resolve_calc_value);
 
-                        let position = style.position();
-
-                        // Resolve relative inset offsets against the containing block
-                        // (the content box of the inline container).
-                        let container_content_size = final_size - content_box_inset.sum_axes();
-                        let inset_style = style.inset();
-                        let inset = taffy::Rect {
-                            left: inset_style
-                                .left
-                                .maybe_resolve(container_content_size.width, resolve_calc_value),
-                            right: inset_style
-                                .right
-                                .maybe_resolve(container_content_size.width, resolve_calc_value),
-                            top: inset_style
-                                .top
-                                .maybe_resolve(container_content_size.height, resolve_calc_value),
-                            bottom: inset_style
-                                .bottom
-                                .maybe_resolve(container_content_size.height, resolve_calc_value),
-                        };
-                        let box_inputs =
-                            inline_box_inputs(style.size().width, margin, child_inputs);
                         drop(style);
+                        let inset_offset =
+                            self.relative_inset(node, container_content_size, container_direction);
+                        let relative_offset =
+                            node.flat_parent().map_or(taffy::Point::ZERO, |parent| {
+                                inline_layout.relative_offset(&self.nodes[parent])
+                            });
+                        let width_style = self.child_layout_style(node).size().width;
+                        let box_inputs = inline_box_inputs(width_style, margin, child_inputs);
 
                         // Re-measure the box to get its border-box size (this hits the layout
                         // cache). The size cannot be recovered from `ibox` dimensions as the
@@ -1224,29 +1255,21 @@ impl LayoutPassState<'_> {
                         let size = output.size;
                         let node = &mut self.nodes[NodeId::from_u64(ibox.id)];
 
-                        let is_relative = position == taffy::Position::Relative;
-                        let inset_offset = if is_relative {
-                            taffy::Point {
-                                x: if container_direction == Direction::Rtl {
-                                    inset.right.map(|x| -x).or(inset.left).unwrap_or(0.0)
-                                } else {
-                                    inset.left.or(inset.right.map(|x| -x)).unwrap_or(0.0)
-                                },
-                                y: inset.top.or(inset.bottom.map(|x| -x)).unwrap_or(0.0),
-                            }
-                        } else {
-                            taffy::Point::ZERO
-                        };
-
                         let layout = node.unrounded_layout_mut();
                         layout.size = size;
                         layout.scrollable_overflow_rect = output.scrollable_overflow_rect;
-                        layout.location.x =
-                            (ibox.x / scale) + margin.left + container_pb.left + inset_offset.x;
+                        layout.location.x = (ibox.x / scale)
+                            + margin.left
+                            + container_pb.left
+                            + inset_offset.x
+                            + relative_offset.x;
                         // Parley positions the margin box; offset to the border box even
                         // when a negative top margin makes it extend above the margin box.
-                        layout.location.y =
-                            (ibox.y / scale) + margin.top + line_box_top + inset_offset.y;
+                        layout.location.y = (ibox.y / scale)
+                            + margin.top
+                            + line_box_top
+                            + inset_offset.y
+                            + relative_offset.y;
                         layout.padding = padding; //.map(|p| p / scale);
                         layout.border = border; //.map(|p| p / scale);
                         layout.margin = margin;

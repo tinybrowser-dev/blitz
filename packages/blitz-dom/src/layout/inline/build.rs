@@ -16,7 +16,7 @@ use crate::{
     layout::replaced::is_replaced_box,
     node::{
         EmptyInline, InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, ListItemLayoutPosition,
-        Marker, TextBrush, TextLayout,
+        Marker, RelativeInline, TextBrush, TextLayout,
     },
     text::parley::stylo_to_parley,
 };
@@ -99,6 +99,7 @@ pub(crate) fn build_inline_layout_into(
     builder.push_word_boundary();
     text_layout.boxes.clear();
     text_layout.empty_inlines.clear();
+    text_layout.relative_inlines.clear();
 
     // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
     // A select rendered as a drop-down box shows the label of its selected
@@ -197,9 +198,17 @@ pub(crate) fn build_inline_layout_into(
                                 node_id,
                                 text_index,
                                 follows_pending_space: false,
+                                holds_collapsed_space: false,
                             });
                             return;
                         }
+                        if style.is_some_and(|s| s.clone_position() == PositionProperty::Relative) {
+                            text_layout.relative_inlines.push(RelativeInline {
+                                node_id,
+                                offset: taffy::Point::ZERO,
+                            });
+                        }
+                        let follows_pending_space = builder.has_pending_whitespace();
                         if node.before().is_some()
                             || !node.flat_children().is_empty()
                             || node.after().is_some()
@@ -218,7 +227,8 @@ pub(crate) fn build_inline_layout_into(
                             text_layout.empty_inlines.push(EmptyInline {
                                 node_id,
                                 text_index,
-                                follows_pending_space: builder.has_pending_whitespace(),
+                                follows_pending_space,
+                                holds_collapsed_space: has_text(nodes, node),
                             });
                         }
                     }
@@ -276,6 +286,20 @@ pub(crate) fn build_inline_layout_into(
             NodeData::Document(_) => unreachable!(),
         }
     }
+}
+
+/// Whether `node` has a rendered text descendant that isn't empty.
+fn has_text(nodes: &crate::NodeTree, node: &crate::Node) -> bool {
+    node.flat_children().iter().any(|&child_id| {
+        let child = &nodes[child_id];
+        match &child.data {
+            NodeData::Text(data) => !data.content.is_empty(),
+            NodeData::Element(_) => {
+                child.display_style().is_some_and(|d| !d.is_none()) && has_text(nodes, child)
+            }
+            _ => false,
+        }
+    })
 }
 
 // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
@@ -385,5 +409,3 @@ fn collect_option_text(node: &crate::node::Node, out: &mut String) {
         }
     }
 }
-
-
