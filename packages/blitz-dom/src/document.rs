@@ -3147,6 +3147,23 @@ impl BaseDocument {
         }
     }
 
+    /// Starts the load of the `@font-face` rule `id` because script asked for
+    /// it, whether or not rendered text uses the face
+    /// (<https://drafts.csswg.org/css-font-loading/#dom-fontface-load>).
+    /// Returns whether the document has a face for the rule: one inside a
+    /// conditional group that does not apply has none.
+    pub fn load_font_face(&mut self, id: crate::font_face_events::FontFaceId) -> bool {
+        let Some(face) = self.font_faces.iter_mut().find(|face| face.key.id == id) else {
+            return false;
+        };
+        if !face.started && !face.failed {
+            face.started = true;
+            let face = face.clone();
+            self.load_font_face_sources(face.key, face.node_id);
+        }
+        true
+    }
+
     /// Walks `key.rule`'s `src` list from `key.source_index`
     /// (<https://drafts.csswg.org/css-fonts-4/#src-desc>): a source that
     /// cannot name a font — a `local()` family (see
