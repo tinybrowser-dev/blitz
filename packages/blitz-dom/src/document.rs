@@ -4269,34 +4269,33 @@ impl BaseDocument {
         }
     }
 
+    /// Make the hovered node the active one. Returns whether there is one.
     pub fn active_node(&mut self) -> bool {
         let Some(hover_node_id) = self.get_hover_node_id() else {
             return false;
         };
+        self.set_active_node(hover_node_id);
+        true
+    }
 
-        if let Some(active_node_id) = self.active_node_id {
-            if active_node_id == hover_node_id {
-                return true;
-            }
-            self.unactive_node();
+    /// Make `node_id` and its flat-tree ancestors match `:active`.
+    pub fn set_active_node(&mut self, node_id: NodeId) {
+        if self.active_node_id == Some(node_id) {
+            return;
         }
+        self.unactive_node();
 
-        // hover_node_id is canonicalized when stored, so this always holds.
         debug_assert!(
-            self.get_node(hover_node_id)
+            self.get_node(node_id)
                 .is_some_and(|node| !node.is_anonymous()),
             "interaction state must reference DOM nodes, not layout-generated nodes"
         );
-        let active_node_id = Some(hover_node_id);
 
-        let node_path = self.maybe_node_element_ancestors(active_node_id);
-        for &id in node_path.iter() {
+        for id in self.flat_tree_element_ancestors(Some(node_id)) {
             self.snapshot_node_and(id, ElementState::ACTIVE, |node| node.active());
         }
 
-        self.active_node_id = active_node_id;
-
-        true
+        self.active_node_id = Some(node_id);
     }
 
     pub fn unactive_node(&mut self) -> bool {
@@ -4304,8 +4303,7 @@ impl BaseDocument {
             return false;
         };
 
-        let node_path = self.maybe_node_element_ancestors(Some(active_node_id));
-        for &id in node_path.iter() {
+        for id in self.flat_tree_element_ancestors(Some(active_node_id)) {
             self.snapshot_node_and(id, ElementState::ACTIVE, |node| node.unactive());
         }
 
@@ -4443,8 +4441,8 @@ impl BaseDocument {
             return false;
         }
 
-        let old_node_path = self.maybe_node_element_ancestors(self.hover_node_id);
-        let new_node_path = self.maybe_node_element_ancestors(hover_node_id);
+        let old_node_path = self.flat_tree_element_ancestors(self.hover_node_id);
+        let new_node_path = self.flat_tree_element_ancestors(hover_node_id);
         let same_count = old_node_path
             .iter()
             .zip(&new_node_path)
@@ -4475,7 +4473,7 @@ impl BaseDocument {
             return false;
         };
 
-        let old_node_path = self.maybe_node_element_ancestors(Some(hover_node_id));
+        let old_node_path = self.flat_tree_element_ancestors(Some(hover_node_id));
         for &id in old_node_path.iter() {
             self.snapshot_node_and(id, ElementState::HOVER, |node| node.unhover());
         }

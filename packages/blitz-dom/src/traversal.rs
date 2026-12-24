@@ -264,6 +264,24 @@ impl BaseDocument {
             .unwrap_or_default()
     }
 
+    /// The element `node_id` and its ancestors in the flat tree, outermost first:
+    /// the elements `:hover` and `:active` match when `node_id` is the one designated
+    /// (<https://drafts.csswg.org/selectors-4/#the-hover-pseudo>).
+    pub(crate) fn flat_tree_element_ancestors(&self, node_id: Option<NodeId>) -> Vec<NodeId> {
+        let mut ancestors = Vec::with_capacity(12);
+        let mut maybe_id = node_id;
+        while let Some(id) = maybe_id {
+            let node = &self.nodes[id];
+            if !node.is_element() {
+                break;
+            }
+            ancestors.push(id);
+            maybe_id = node.flat_parent();
+        }
+        ancestors.reverse();
+        ancestors
+    }
+
     /// Compare the document order of two nodes.
     /// Returns Ordering::Less if node_a comes before node_b in document order.
     /// Returns Ordering::Greater if node_a comes after node_b.
