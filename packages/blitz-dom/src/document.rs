@@ -2878,6 +2878,7 @@ impl BaseDocument {
                     if is_html_img {
                         self.queue_ua_event(node, DomEventData::Error, self.frame_time());
                     }
+                    self.mutate().reload_descendant_objects(node);
                 }
             }
         }
@@ -3353,6 +3354,17 @@ impl BaseDocument {
                         }
                     }
                 }
+                if let (Some(node), Some(generation)) = (res.node_id, res.object_generation)
+                    && self.is_current_object_request(node, generation)
+                {
+                    let final_url = res
+                        .resolved_url
+                        .as_deref()
+                        .and_then(|url| Url::parse(url).ok());
+                    self.fail_image_request(node, final_url);
+                    self.notify_image_settled(node, ImageOutcome::Failed);
+                    self.mutate().reload_descendant_objects(node);
+                }
                 // A font source whose fetch failed moves the rule's source
                 // list to the next source
                 // (<https://drafts.csswg.org/css-fonts-4/#src-desc>).
@@ -3436,28 +3448,42 @@ impl BaseDocument {
                 // Create the ImageData and cache it
                 let image = ImageData::Raster(RasterImageData::new(width, height, image_data));
 
-                let Some(key) = res.image_key.clone() else {
-                    return;
-                };
                 let final_url = res
                     .resolved_url
                     .as_deref()
                     .and_then(|url| Url::parse(url).ok());
-                self.apply_loaded_image(&key, res.request_id, image, final_url, res.origin_clean);
+                if let (Some(node), Some(generation)) = (res.node_id, res.object_generation) {
+                    self.apply_object_image(node, generation, image, final_url, res.origin_clean);
+                } else if let Some(key) = res.image_key.clone() {
+                    self.apply_loaded_image(
+                        &key,
+                        res.request_id,
+                        image,
+                        final_url,
+                        res.origin_clean,
+                    );
+                }
             }
             #[cfg(feature = "svg")]
             Resource::Svg(_kind, svg) => {
                 // Create the ImageData and cache it
                 let image = ImageData::Svg(svg);
 
-                let Some(key) = res.image_key.clone() else {
-                    return;
-                };
                 let final_url = res
                     .resolved_url
                     .as_deref()
                     .and_then(|url| Url::parse(url).ok());
-                self.apply_loaded_image(&key, res.request_id, image, final_url, res.origin_clean);
+                if let (Some(node), Some(generation)) = (res.node_id, res.object_generation) {
+                    self.apply_object_image(node, generation, image, final_url, res.origin_clean);
+                } else if let Some(key) = res.image_key.clone() {
+                    self.apply_loaded_image(
+                        &key,
+                        res.request_id,
+                        image,
+                        final_url,
+                        res.origin_clean,
+                    );
+                }
             }
             Resource::DocumentSrc(html) => {
                 let Some(node_id) = res.node_id else {
@@ -3637,6 +3663,40 @@ impl BaseDocument {
                 }
             }
         }
+    }
+
+    fn is_current_object_request(&self, node: NodeId, generation: u64) -> bool {
+        self.image_requests
+            .get(&node)
+            .is_some_and(|request| request.generation == generation)
+    }
+
+    /// The object now represents its image, so its fallback descendants are no
+    /// longer shown
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
+    fn apply_object_image(
+        &mut self,
+        node_id: NodeId,
+        generation: u64,
+        image: ImageData,
+        final_url: Option<Url>,
+        origin_clean: bool,
+    ) {
+        if !self.is_current_object_request(node_id, generation) {
+            return;
+        }
+        let node = &mut self.nodes[node_id];
+        if let Some(element) = node.element_data_mut() {
+            element.special_data = SpecialElementData::Image(Box::new(image));
+        }
+        node.clear_layout_cache();
+        node.insert_damage(ALL_DAMAGE);
+        if let Some(request) = self.image_requests.get_mut(&node_id) {
+            request.status = ImageRequestStatus::Loaded;
+            request.final_url = final_url;
+            request.origin_clean = origin_clean;
+        }
+        self.notify_image_settled(node_id, ImageOutcome::Loaded);
     }
 
     /// Marks one `<img>`'s request broken: the delivery failed and nothing
@@ -6496,6 +6556,7 @@ mod stale_resource_response_tests {
             node_id: Some(link),
             resolved_url: None,
             image_key: None,
+            object_generation: None,
             origin_clean: false,
             font_face: None,
             result: Ok(Resource::Css(sheet)),
@@ -6611,6 +6672,7 @@ mod font_face_override_tests {
             request_url: String::from("test://aliased-family"),
             resolved_url: Some(String::from("test://aliased-family")),
             image_key: None,
+            object_generation: None,
             origin_clean: false,
             font_face: None,
             result: Ok(Resource::Font(
@@ -6693,6 +6755,7 @@ mod font_face_source_loop_tests {
             node_id: None,
             resolved_url: None,
             image_key: None,
+            object_generation: None,
             origin_clean: false,
             font_face: None,
             result: Ok(Resource::Font(
@@ -6744,6 +6807,7 @@ mod font_face_source_loop_tests {
             node_id: None,
             resolved_url: Some(String::from("test://dead")),
             image_key: None,
+            object_generation: None,
             origin_clean: false,
             font_face: Some(key),
             // Bytes that parse as no font face: the source failed.
@@ -6789,6 +6853,7 @@ mod font_face_source_loop_tests {
             node_id: None,
             resolved_url: Some(String::from("https://example.test/font.ttf")),
             image_key: None,
+            object_generation: None,
             origin_clean: false,
             font_face: Some(key),
             result: Ok(Resource::Font(

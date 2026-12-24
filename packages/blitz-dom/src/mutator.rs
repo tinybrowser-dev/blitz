@@ -69,6 +69,7 @@ fn node_inside_shadow(doc: &BaseDocument, node_id: NodeId) -> bool {
 /// function for borrow-checker reasons.
 enum SpecialOp {
     LoadImage(NodeId),
+    LoadObject(NodeId),
     LoadIframe(NodeId),
     LoadStylesheet(NodeId),
     /// A `<?xml-stylesheet?>` processing instruction names a style sheet
@@ -820,6 +821,8 @@ impl DocumentMutator<'_> {
                 && *attr == local_name!("href"))
         {
             self.load_image(node_id, ImageMutation::Src);
+        } else if (tag, attr) == tag_and_attr!("object", "data") {
+            self.load_object(node_id);
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.load_custom_paint_src(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")
@@ -1015,6 +1018,8 @@ impl DocumentMutator<'_> {
             }
         } else if (tag, attr) == tag_and_attr!("input", "type") {
             element.sync_checked_state();
+        } else if (tag, attr) == tag_and_attr!("object", "data") {
+            self.load_object(node_id);
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.recompute_is_animating = true;
         } else if (tag, attr) == tag_and_attr!("img", "crossorigin") {
@@ -1964,6 +1969,7 @@ impl<'doc> DocumentMutator<'doc> {
         let mut ops = mem::take(&mut self.eager_op_queue);
         for op in ops.drain(0..) {
             match op {
+                SpecialOp::LoadObject(node_id) => self.load_object(node_id),
                 SpecialOp::LoadImage(node_id) => {
                     self.load_image(node_id, ImageMutation::Insert);
                 }
@@ -2037,6 +2043,9 @@ impl<'doc> DocumentMutator<'doc> {
                     .eager_op_queue
                     .push(SpecialOp::LoadCustomPaintSource(node_id)),
                 "button" | "fieldset" | "input" | "select" | "textarea" | "object" | "output" => {
+                    if element.name.expanded() == nsname!(html:"object") {
+                        self.eager_op_queue.push(SpecialOp::LoadObject(node_id));
+                    }
                     self.eager_op_queue
                         .push(SpecialOp::ProcessButtonInput(node_id));
                     self.form_nodes.insert(node_id);
@@ -2106,6 +2115,10 @@ impl<'doc> DocumentMutator<'doc> {
                 }
                 return;
             };
+
+            if element.name.expanded() == nsname!(html:"object") {
+                self.eager_op_queue.push(SpecialOp::LoadObject(node_id));
+            }
 
             match &element.special_data {
                 SpecialElementData::SubDocument(_) => {
@@ -2847,6 +2860,165 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc
             .net_provider
             .fetch(self.doc.id(), request, Box::new(handler));
+    }
+
+    /// (Re)determines what an `<object>` represents: the image its `data`
+    /// names, or its children. A resource that would open a child navigable is
+    /// not supported, except SVG, which is rendered as an image
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
+    pub(crate) fn load_object(&mut self, target_id: NodeId) {
+        let withheld = self.object_withholds_descendants(target_id);
+        self.determine_object_representation(target_id);
+        if self.object_withholds_descendants(target_id) != withheld {
+            self.reload_descendant_objects(target_id);
+        }
+    }
+
+    /// An `<object>` which shows an image, or is still loading one, is not
+    /// showing its fallback content, so the objects inside it wait.
+    fn object_withholds_descendants(&self, node_id: NodeId) -> bool {
+        self.doc
+            .nodes
+            .get(node_id)
+            .and_then(|node| node.element_data())
+            .is_some_and(|element| {
+                element.name.expanded() == nsname!(html:"object")
+                    && (element.represents_object_image()
+                        || self
+                            .doc
+                            .image_requests
+                            .get(&node_id)
+                            .is_some_and(|request| {
+                                matches!(request.status, ImageRequestStatus::Pending)
+                            }))
+            })
+    }
+
+    fn determine_object_representation(&mut self, target_id: NodeId) {
+        let Some(node) = self.doc.nodes.get(target_id) else {
+            return;
+        };
+        let data = node
+            .attr(local_name!("data"))
+            .filter(|data| !data.is_empty() && node.flags.is_in_document())
+            .filter(|_| {
+                node.attr(local_name!("type")).is_none_or(|type_| {
+                    let type_ = type_.trim_ascii();
+                    type_.is_empty()
+                        || type_
+                            .get(..6)
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
+                })
+            })
+            .filter(|_| !self.has_ancestor_without_object_fallback(target_id))
+            .map(str::to_owned);
+        let Some(data) = data else {
+            self.reset_object(target_id);
+            return;
+        };
+
+        self.reset_object(target_id);
+        self.doc.image_request_generation = self.doc.image_request_generation.wrapping_add(1);
+        let generation = self.doc.image_request_generation;
+        self.doc.image_requests.insert(
+            target_id,
+            ImageRequestState {
+                key: None,
+                referrer_policy: None,
+                status: ImageRequestStatus::Pending,
+                final_url: None,
+                origin_clean: false,
+                generation,
+                deferred: false,
+            },
+        );
+        self.doc.notify_image_settled(
+            target_id,
+            ImageOutcome::Started {
+                delays_load_event: true,
+            },
+        );
+        let Some(url) = self.doc.resolve_url(&data) else {
+            let _ = self
+                .doc
+                .tx
+                .send(crate::document::DocumentEvent::ImageFailed {
+                    node: target_id,
+                    generation,
+                });
+            return;
+        };
+        let handler = ResourceHandler::new(
+            self.doc.tx.clone(),
+            self.doc.id(),
+            Some(target_id),
+            url.clone(),
+            self.doc.shell_provider.clone(),
+            ImageHandler::for_object(generation, self.doc.font_ctx.clone()),
+        );
+        let request = self
+            .doc
+            .build_request(url)
+            .kind(blitz_traits::net::RequestKind::Object)
+            .node(target_id);
+        self.doc
+            .net_provider
+            .fetch(self.doc.id(), request, Box::new(handler));
+    }
+
+    fn has_ancestor_without_object_fallback(&self, target_id: NodeId) -> bool {
+        let mut parent = self.doc.nodes[target_id].parent;
+        while let Some(id) = parent {
+            let node = &self.doc.nodes[id];
+            if node.element_data().is_some_and(|element| {
+                element.name.expanded() == nsname!(html:"audio")
+                    || element.name.expanded() == nsname!(html:"video")
+            }) || self.object_withholds_descendants(id)
+            {
+                return true;
+            }
+            parent = node.parent;
+        }
+        false
+    }
+
+    fn reset_object(&mut self, target_id: NodeId) {
+        if self.doc.image_requests.remove(&target_id).is_none() {
+            return;
+        }
+        let node = &mut self.doc.nodes[target_id];
+        let had_image = node
+            .element_data()
+            .is_some_and(|element| element.represents_object_image());
+        if let Some(element) = node.element_data_mut() {
+            element.special_data = SpecialElementData::None;
+        }
+        node.clear_layout_cache();
+        node.insert_damage(ALL_DAMAGE);
+        self.doc
+            .notify_image_settled(target_id, ImageOutcome::Aborted);
+        if had_image {
+            self.doc.iter_subtree_mut(target_id, |id, doc| {
+                doc.nodes[id].insert_damage(ALL_DAMAGE);
+            });
+        }
+    }
+
+    /// An ancestor `<object>` changing to or from its fallback content is one
+    /// of the conditions that rerun the algorithm
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
+    pub(crate) fn reload_descendant_objects(&mut self, ancestor_id: NodeId) {
+        let mut stack = self.doc.nodes[ancestor_id].children.clone();
+        while let Some(id) = stack.pop() {
+            let node = &self.doc.nodes[id];
+            stack.extend(node.children.iter().copied());
+            if node
+                .element_data()
+                .is_some_and(|element| element.name.expanded() == nsname!(html:"object"))
+            {
+                self.load_object(id);
+            }
+        }
     }
 
     fn load_iframe(&mut self, target_id: NodeId) {

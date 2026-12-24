@@ -364,7 +364,7 @@ impl BaseDocument {
             && !node.flags.is_inline_root()
             && node.element_data().is_none_or(|data| {
                 let tag = &data.name.local;
-                !(is_replaced_element(tag)
+                !(is_replaced_element(data)
                     || *tag == local_name!("input")
                     || *tag == local_name!("textarea")
                     || *tag == local_name!("button"))

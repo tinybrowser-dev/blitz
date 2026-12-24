@@ -1153,6 +1153,13 @@ impl ElementData {
         self.name.expanded() == nsname!(html:"img")
     }
 
+    /// Whether this is an `<object>` that represents its image rather than its
+    /// children, which makes it a replaced element
+    /// (<https://html.spec.whatwg.org/multipage/rendering.html#embedded-content-rendering-rules>).
+    pub fn represents_object_image(&self) -> bool {
+        self.name.expanded() == nsname!(html:"object") && self.image_data().is_some()
+    }
+
     pub fn image_data(&self) -> Option<&ImageData> {
         match &self.special_data {
             SpecialElementData::Image(data) => Some(&**data),

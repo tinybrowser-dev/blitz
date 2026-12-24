@@ -1,4 +1,5 @@
-use markup5ever::{LocalName, local_name};
+use crate::node::ElementData;
+use markup5ever::local_name;
 use style::values::computed::Display;
 use style::values::specified::box_::DisplayOutside;
 use taffy::{
@@ -7,10 +8,12 @@ use taffy::{
 };
 
 /// Whether an element is a replaced element laid out as a leaf box with an
-/// intrinsic size. Note: `<object>` is deliberately excluded as its fallback
-/// children should render when no resource is loaded.
-pub(crate) fn is_replaced_element(tag_name: &LocalName) -> bool {
-    *tag_name == local_name!("img")
+/// intrinsic size. `<object>` is one only while it has an image; otherwise its
+/// fallback children render.
+pub(crate) fn is_replaced_element(element: &ElementData) -> bool {
+    let tag_name = &element.name.local;
+    element.represents_object_image()
+        || *tag_name == local_name!("img")
         || *tag_name == local_name!("svg")
         || *tag_name == local_name!("canvas")
         || *tag_name == local_name!("video")
@@ -458,8 +461,9 @@ pub fn compute_replaced_layout(
 /// Elements whose rendering is not entirely controlled by CSS: CSS replaced
 /// elements and form controls, which browsers handle alike. They are laid out as
 /// a single box with their own intrinsic size.
-pub(crate) fn is_replaced_box(tag_name: &LocalName) -> bool {
-    is_replaced_element(tag_name)
+pub(crate) fn is_replaced_box(element: &ElementData) -> bool {
+    let tag_name = &element.name.local;
+    is_replaced_element(element)
         || *tag_name == local_name!("input")
         || *tag_name == local_name!("textarea")
         || *tag_name == local_name!("button")

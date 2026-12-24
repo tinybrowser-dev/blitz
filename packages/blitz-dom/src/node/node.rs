@@ -567,9 +567,7 @@ impl Node {
         };
         Some(if element.is_button_input() {
             stylo_taffy::convert::button_input_display(display)
-        } else if !element.is_button()
-            && crate::layout::replaced::is_replaced_box(&element.name.local)
-        {
+        } else if !element.is_button() && crate::layout::replaced::is_replaced_box(element) {
             crate::layout::replaced::replaced_used_display(display)
         } else {
             display
@@ -1622,7 +1620,7 @@ impl Node {
 
         let mut flags = stylo_taffy::StyleFlags::empty();
         if let Some(el) = self.data.downcast_element() {
-            if crate::layout::replaced::is_replaced_element(&el.name.local) {
+            if crate::layout::replaced::is_replaced_element(el) {
                 flags |= stylo_taffy::StyleFlags::IS_REPLACED;
             }
             if el.name.local == local_name!("button") {
@@ -2255,9 +2253,7 @@ impl Node {
         let Some(element) = self.element_data() else {
             return false;
         };
-        if self.flags.is_inline_root()
-            || crate::layout::replaced::is_replaced_box(&element.name.local)
-        {
+        if self.flags.is_inline_root() || crate::layout::replaced::is_replaced_box(element) {
             return false;
         }
         self.primary_styles().is_some_and(|styles| {
