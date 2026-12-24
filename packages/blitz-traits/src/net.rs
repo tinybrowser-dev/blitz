@@ -228,6 +228,9 @@ pub enum RequestKind {
     Image,
     /// A web font loaded for CSS `@font-face`.
     Font,
+    /// The resource an `<object>` element names with `data`
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
+    Object,
 }
 
 impl Request {

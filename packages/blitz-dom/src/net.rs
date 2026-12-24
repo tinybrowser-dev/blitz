@@ -190,16 +190,20 @@ impl<T: Send + Sync + 'static> ResourceHandler<T> {
         font_face: Option<crate::net::FontFaceLoadKey>,
         result: Result<Resource, String>,
     ) {
-        let response = ResourceLoadResponse {
+        self.send(ResourceLoadResponse {
             request_id: self.request_id,
             node_id: self.node_id,
             request_url: self.request_url.to_string(),
             resolved_url,
             image_key,
+            object_generation: None,
             origin_clean,
             font_face,
             result,
-        };
+        });
+    }
+
+    fn send(&self, response: ResourceLoadResponse) {
         let _ = self.tx.send(DocumentEvent::ResourceLoad(response));
         self.shell_provider.request_redraw();
     }
@@ -213,6 +217,8 @@ pub struct ResourceLoadResponse {
     pub resolved_url: Option<String>,
     /// The `(url, crossorigin)` key an image request was filed under.
     pub image_key: Option<crate::document::ImageKey>,
+    /// The `<object>` request this response settles, for the node `node_id`.
+    pub object_generation: Option<u64>,
     /// Whether the response is origin-clean, so an image request that settles
     /// with it carries the taint into canvas
     /// (<https://html.spec.whatwg.org/multipage/canvas.html#the-image-argument>).
@@ -691,14 +697,22 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
 
 pub struct ImageHandler {
     kind: ImageType,
-    /// The key the request was filed under, which `pending_images` is keyed
-    /// by. The provider hands back the post-redirect URL, so applying the
-    /// decoded image under it would never match the request.
-    key: crate::document::ImageKey,
+    target: ImageTarget,
     /// The document's font context, which SVG text uses
     #[cfg_attr(not(feature = "svg"), allow(dead_code))]
     font_ctx: Arc<Mutex<FontContext>>,
 }
+#[derive(Clone)]
+enum ImageTarget {
+    /// The key the request was filed under, which `pending_images` is keyed
+    /// by. The provider hands back the post-redirect URL, so applying the
+    /// decoded image under it would never match the request.
+    Shared(crate::document::ImageKey),
+    /// An `<object>` request belongs to one node and is not in the list of
+    /// available images.
+    Object { generation: u64 },
+}
+
 impl ImageHandler {
     pub fn new(
         kind: ImageType,
@@ -707,7 +721,15 @@ impl ImageHandler {
     ) -> Self {
         Self {
             kind,
-            key,
+            target: ImageTarget::Shared(key),
+            font_ctx,
+        }
+    }
+
+    pub(crate) fn for_object(generation: u64, font_ctx: Arc<Mutex<FontContext>>) -> Self {
+        Self {
+            kind: ImageType::Image,
+            target: ImageTarget::Object { generation },
             font_ctx,
         }
     }
@@ -715,8 +737,7 @@ impl ImageHandler {
 
 impl NetHandler for ResourceHandler<ImageHandler> {
     fn error(self: Box<Self>, url: String, error: String) {
-        let image_key = self.data.key.clone();
-        self.respond(Some(url), Some(image_key), false, None, Err(error));
+        self.respond_image(url, false, Err(error));
     }
 
     /// A provider that only reports bytes cannot say how the response was
@@ -741,13 +762,37 @@ impl NetHandler for ResourceHandler<ImageHandler> {
         info: blitz_traits::net::ResponseInfo,
     ) {
         let result = self.data.parse(bytes);
-        self.respond(
-            Some(resolved_url),
-            Some(self.data.key.clone()),
-            info.origin_clean,
-            None,
-            result,
-        );
+        self.respond_image(resolved_url, info.origin_clean, result);
+    }
+}
+
+impl ResourceHandler<ImageHandler> {
+    fn respond_image(
+        &self,
+        resolved_url: String,
+        origin_clean: bool,
+        result: Result<Resource, String>,
+    ) {
+        match &self.data.target {
+            ImageTarget::Shared(key) => self.respond(
+                Some(resolved_url),
+                Some(key.clone()),
+                origin_clean,
+                None,
+                result,
+            ),
+            ImageTarget::Object { generation } => self.send(ResourceLoadResponse {
+                request_id: self.request_id,
+                node_id: self.node_id,
+                request_url: self.request_url.to_string(),
+                resolved_url: Some(resolved_url),
+                image_key: None,
+                object_generation: Some(*generation),
+                origin_clean,
+                font_face: None,
+                result,
+            }),
+        }
     }
 }
 

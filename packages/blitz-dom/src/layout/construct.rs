@@ -23,7 +23,7 @@ use crate::{
     layout::damage::{
         CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, sort_layout_children_by_order,
     },
-    node::{NodeFlags, NodeKind, SpecialElementData, TextInputData, TextLayout},
+    node::{LayoutData, NodeFlags, NodeKind, SpecialElementData, TextInputData, TextLayout},
     qual_name,
     text::parley::stylo_to_parley,
 };
@@ -241,6 +241,23 @@ fn clear_stale_layout_box(doc: &mut BaseDocument, node_id: NodeId) {
     let old_anon = std::mem::take(&mut doc.nodes[node_id].anonymous_blocks);
     for anon_id in old_anon {
         doc.deallocate_anonymous_block(anon_id);
+    }
+}
+
+/// Removes everything layout recorded for a node which no longer has a box,
+/// so that geometry queries do not follow links into boxes which are gone.
+fn discard_layout_box(doc: &mut BaseDocument, node_id: NodeId) {
+    clear_stale_layout_box(doc, node_id);
+    let node = &mut doc.nodes[node_id];
+    node.layout_parent.set(None);
+    node.oof_containing_block.set(None);
+    node.flags.reset_construction_flags();
+    if let Some(layout) = node.try_layout_data_mut() {
+        *layout = LayoutData::new();
+    }
+    if let Some(element) = node.element_data_mut() {
+        element.take_inline_layout();
+        element.table_root = None;
     }
 }
 
@@ -464,25 +481,29 @@ fn collect_layout_children_with_wrap(
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
-        if matches!(tag_name, "input" | "textarea") {
-            let type_attr: Option<&str> = doc.nodes[container_node_id]
-                .data
-                .downcast_element()
-                .and_then(|el| el.attr(local_name!("type")));
-            if tag_name == "textarea" {
-                create_text_editor(doc, container_node_id, true, false);
+        if tag_name == "textarea" {
+            create_text_editor(doc, container_node_id, true, false);
+            return;
+        } else if tag_name == "input" {
+            let kind = el.input_type_keyword();
+            if el.is_text_field() {
+                create_text_editor(doc, container_node_id, false, kind == "password");
                 return;
-            } else if matches!(
-                type_attr,
-                None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
-            ) {
-                let is_password = type_attr == Some("password");
-                create_text_editor(doc, container_node_id, false, is_password);
-                return;
-            } else if matches!(type_attr, Some("checkbox" | "radio")) {
+            } else if matches!(kind.as_str(), "checkbox" | "radio") {
                 create_checkbox_input(doc, container_node_id);
                 return;
             }
+        }
+
+        // https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element
+        if el.represents_object_image() {
+            doc.iter_subtree_mut(container_node_id, |id: NodeId, doc: &mut BaseDocument| {
+                if id != container_node_id {
+                    discard_layout_box(doc, id);
+                }
+                doc.nodes[id].remove_damage(CONSTRUCT_BOX | CONSTRUCT_DESCENDENT | CONSTRUCT_FC);
+            });
+            return;
         }
 
         #[cfg(feature = "svg")]
@@ -1010,10 +1031,17 @@ fn create_text_editor(
         .map(|s| stylo_to_parley::base_direction(s.clone_direction(), s.clone_unicode_bidi()))
         .unwrap_or(parley::BaseDirection::Auto);
 
-    let initial_text = if is_multiline {
-        node.text_content()
-    } else {
-        node.attr(local_name!("value")).unwrap_or("").to_string()
+    // A dirty value replaces the attribute or child text, also when it was set before the
+    // control had an editor.
+    // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-value
+    let dirty_value = node
+        .element_data()
+        .filter(|element| element.form_state.dirty_value())
+        .map(|element| element.form_state.value().to_string());
+    let initial_text = match dirty_value {
+        Some(value) => value,
+        None if is_multiline => node.text_content(),
+        None => node.attr(local_name!("value")).unwrap_or("").to_string(),
     };
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();
@@ -1161,7 +1189,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                         }
                         (DisplayOutside::Inline, DisplayInside::Flow) => {
                             let tag_name = &element_data.name.local;
-                            if is_replaced_box(tag_name) {
+                            if is_replaced_box(element_data) {
                                 Action::Push
                             } else if *tag_name == local_name!("br") {
                                 node.remove_damage(

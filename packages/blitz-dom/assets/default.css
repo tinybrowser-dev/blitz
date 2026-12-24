@@ -114,6 +114,26 @@ button {
 
 textarea {
     font-family: monospace;
+    /* https://html.spec.whatwg.org/multipage/rendering.html#form-controls */
+    white-space: pre-wrap;
+}
+
+/* https://html.spec.whatwg.org/multipage/rendering.html#form-controls — the control font
+   of Chromium's `-webkit-small-control` */
+input,
+select,
+button,
+textarea {
+    font-size: 13.3333px;
+    font-style: normal;
+    font-variant: normal;
+    font-weight: normal;
+    font-stretch: normal;
+}
+
+/* https://drafts.csswg.org/css-pseudo-4/#placeholder-pseudo, in Chromium's grey */
+::placeholder {
+    color: #757575;
 }
 
 /* https://html.spec.whatwg.org/multipage/rendering.html#form-controls */

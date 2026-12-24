@@ -12,7 +12,7 @@ rust-version.workspace = true
 [features]
 default = ["svg"]
 tracing = ["dep:tracing"]
-svg = ["dep:anyrender_svg", "blitz-dom/svg"]
+svg = ["dep:anyrender_svg", "dep:anyrender_tiny_skia", "blitz-dom/svg"]
 custom-widget = ["blitz-dom/custom-widget"]
 font-embolden = []
 apple-font-embolden = []
@@ -24,6 +24,7 @@ scrollbars = ["blitz-dom/scrollbars"]
 [dependencies]
 # Blitz dependencies
 anyrender = { workspace = true }
+anyrender_tiny_skia = { workspace = true, optional = true }
 anyrender_svg = { workspace = true, optional = true, features = [
     "image_format_png",
     "image_format_gif",

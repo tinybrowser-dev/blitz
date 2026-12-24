@@ -895,7 +895,7 @@ impl ElementData {
     /// Text state, but keeping the raw keyword lets the required/readonly
     /// tables see it as unknown rather than as text
     /// (<https://html.spec.whatwg.org/multipage/input.html#attr-input-type>).
-    fn input_type_keyword(&self) -> String {
+    pub(crate) fn input_type_keyword(&self) -> String {
         self.attr(local_name!("type"))
             .unwrap_or("text")
             .trim()
@@ -981,7 +981,7 @@ impl ElementData {
         };
         match self.name.local.as_ref() {
             "textarea" => empty,
-            "input" => self.input_placeholder_applies() && empty,
+            "input" => self.is_text_field() && empty,
             _ => false,
         }
     }
@@ -1100,35 +1100,30 @@ impl ElementData {
             .set(ElementState::INDETERMINATE, self.form_state.indeterminate());
     }
 
-    /// Placeholder applies to the text, search, url, tel, email, password,
-    /// and number states. Every other known type does not. A missing or
-    /// unknown type uses the text state.
+    /// Whether this is an `input` in a state that edits text in a field. A missing or unknown
+    /// type is the Text state.
     ///
     /// <https://html.spec.whatwg.org/multipage/input.html#attr-input-type>
-    fn input_placeholder_applies(&self) -> bool {
-        let kind = self
-            .attr(local_name!("type"))
-            .unwrap_or("text")
-            .trim()
-            .to_ascii_lowercase();
-        !matches!(
-            kind.as_str(),
-            "hidden"
-                | "checkbox"
-                | "radio"
-                | "file"
-                | "submit"
-                | "image"
-                | "reset"
-                | "button"
-                | "color"
-                | "range"
-                | "date"
-                | "month"
-                | "week"
-                | "time"
-                | "datetime-local"
-        )
+    pub fn is_text_field(&self) -> bool {
+        self.name.local == local_name!("input")
+            && !matches!(
+                self.input_type_keyword().as_str(),
+                "hidden"
+                    | "checkbox"
+                    | "radio"
+                    | "file"
+                    | "submit"
+                    | "image"
+                    | "reset"
+                    | "button"
+                    | "color"
+                    | "range"
+                    | "date"
+                    | "month"
+                    | "week"
+                    | "time"
+                    | "datetime-local"
+            )
     }
 
     /// Sync the visitedness bits of `element_state` with the element's link-ness.
@@ -1156,6 +1151,13 @@ impl ElementData {
 
     pub fn is_html_img(&self) -> bool {
         self.name.expanded() == nsname!(html:"img")
+    }
+
+    /// Whether this is an `<object>` that represents its image rather than its
+    /// children, which makes it a replaced element
+    /// (<https://html.spec.whatwg.org/multipage/rendering.html#embedded-content-rendering-rules>).
+    pub fn represents_object_image(&self) -> bool {
+        self.name.expanded() == nsname!(html:"object") && self.image_data().is_some()
     }
 
     pub fn image_data(&self) -> Option<&ImageData> {

@@ -189,7 +189,9 @@ pub(crate) fn build_inline_layout_into(
                         build_inline_children(builder, text_layout, nodes, node);
                         builder.pop_span();
                     }
-                    (DisplayOutside::Inline, DisplayInside::Flow) if !is_replaced_box(tag_name) => {
+                    (DisplayOutside::Inline, DisplayInside::Flow)
+                        if !is_replaced_box(element_data) =>
+                    {
                         let text_index = builder.text().len();
                         if *tag_name == local_name!("br") {
                             // TODO: update span id for br spans

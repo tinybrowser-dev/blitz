@@ -2,9 +2,12 @@ use std::sync::{Arc, Mutex};
 
 use super::stylo_to_parley;
 use app_units::Au;
+use parley::fontique::{Query, QueryFont, QueryStatus};
 use parley::{FontContext, FontVariation};
 use skrifa::MetadataProvider as _;
 use skrifa::charmap::Charmap;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::metrics::{GlyphMetrics, Metrics};
 use style::properties::style_structs::Font as FontStyles;
 use style::{
     device::servo::FontMetricsProvider,
@@ -36,6 +39,91 @@ fn query_for_font_styles<'a>(
     query
 }
 
+/// The average and maximum character widths of the primary font, in CSS pixels.
+///
+/// <https://html.spec.whatwg.org/multipage/rendering.html#converting-a-character-width-to-pixels>
+pub(crate) fn character_widths(
+    font_ctx: &mut FontContext,
+    font_styles: &FontStyles,
+    font_size: f32,
+) -> (f32, f32) {
+    let variations = stylo_to_parley::font_variations(font_styles, font_size);
+    let mut query = query_for_font_styles(font_ctx, font_styles);
+    let zero = advance_of(&mut query, '0', font_size, &variations).unwrap_or(font_size / 2.0);
+    let metrics = find_font_for(&mut query, ' ').and_then(|font| {
+        let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+        let location = location_of(&font_ref, &variations);
+        Some(Metrics::new(
+            &font_ref,
+            Size::new(font_size),
+            LocationRef::from(&location),
+        ))
+    });
+    let average = metrics
+        .as_ref()
+        .and_then(|metrics| metrics.average_width)
+        .filter(|width| *width > 0.0)
+        .unwrap_or(zero);
+    let maximum = metrics
+        .and_then(|metrics| metrics.max_width)
+        .filter(|width| *width > 0.0)
+        .unwrap_or(average);
+    (average, maximum)
+}
+
+fn location_of(
+    font_ref: &skrifa::FontRef<'_>,
+    variations: &[FontVariation],
+) -> skrifa::instance::Location {
+    font_ref.axes().location(
+        variations
+            .iter()
+            .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
+    )
+}
+
+fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
+    let mut font = None;
+    query.matches_with(|q_font: &QueryFont| {
+        let Ok(font_ref) = skrifa::FontRef::from_index(q_font.blob.as_ref(), q_font.index) else {
+            return QueryStatus::Continue;
+        };
+
+        let charmap = font_ref.charmap();
+        if charmap.map(ch).is_some() {
+            font = Some(q_font.clone());
+            QueryStatus::Stop
+        } else {
+            QueryStatus::Continue
+        }
+    });
+    font
+}
+
+/// Scales the advance the same way as Parley's shaped glyph advances (font units × size / upem)
+/// rather than with skrifa's FreeType-compatible fixed-point scale, so that `ch`/`ic`
+/// lengths exactly match the width of the corresponding laid-out text.
+fn advance_of(
+    query: &mut Query,
+    ch: char,
+    font_size: f32,
+    variations: &[FontVariation],
+) -> Option<f32> {
+    let font = find_font_for(query, ch)?;
+    let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
+    let location = location_of(&font_ref, variations);
+    let location_ref = LocationRef::from(&location);
+    let upem = Metrics::new(&font_ref, Size::unscaled(), location_ref).units_per_em;
+    if upem == 0 {
+        return None;
+    }
+    let glyph_metrics = GlyphMetrics::new(&font_ref, Size::unscaled(), location_ref);
+    let char_map = Charmap::new(&font_ref);
+    let glyph_id = char_map.map(ch)?;
+    let advance = glyph_metrics.advance_width(glyph_id)?;
+    Some(advance * (font_size / upem as f32))
+}
+
 #[derive(Clone)]
 pub(crate) struct BlitzFontMetricsProvider {
     pub(crate) font_ctx: Arc<Mutex<FontContext>>,
@@ -55,10 +143,6 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
         font_size: CSSPixelLength,
         _flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
-        use parley::fontique::{Query, QueryFont, QueryStatus};
-        use skrifa::instance::{LocationRef, Size};
-        use skrifa::metrics::{GlyphMetrics, Metrics};
-
         // Lock font_ctx. Explicit reborrow required for borrow checker.
         let mut font_ctx = self.font_ctx.lock().unwrap();
         let font_ctx = &mut *font_ctx;
@@ -82,55 +166,6 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
         //         .collect()
         // }
 
-        fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
-            let mut font = None;
-            query.matches_with(|q_font: &QueryFont| {
-                use skrifa::MetadataProvider;
-
-                let Ok(font_ref) = skrifa::FontRef::from_index(q_font.blob.as_ref(), q_font.index)
-                else {
-                    return QueryStatus::Continue;
-                };
-
-                let charmap = font_ref.charmap();
-                if charmap.map(ch).is_some() {
-                    font = Some(q_font.clone());
-                    QueryStatus::Stop
-                } else {
-                    QueryStatus::Continue
-                }
-            });
-            font
-        }
-
-        /// Scales the advance the same way as Parley's shaped glyph advances (font units × size / upem)
-        /// rather than with skrifa's FreeType-compatible fixed-point scale, so that `ch`/`ic`
-        /// lengths exactly match the width of the corresponding laid-out text.
-        fn advance_of(
-            query: &mut Query,
-            ch: char,
-            font_size: f32,
-            variations: &[FontVariation],
-        ) -> Option<f32> {
-            let font = find_font_for(query, ch)?;
-            let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-            let location = font_ref.axes().location(
-                variations
-                    .iter()
-                    .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-            );
-            let location_ref = LocationRef::from(&location);
-            let upem = Metrics::new(&font_ref, Size::unscaled(), location_ref).units_per_em;
-            if upem == 0 {
-                return None;
-            }
-            let glyph_metrics = GlyphMetrics::new(&font_ref, Size::unscaled(), location_ref);
-            let char_map = Charmap::new(&font_ref);
-            let glyph_id = char_map.map(ch)?;
-            let advance = glyph_metrics.advance_width(glyph_id)?;
-            Some(advance * (font_size / upem as f32))
-        }
-
         fn metrics_of(
             query: &mut Query,
             ch: char,
@@ -139,11 +174,7 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
         ) -> Option<(f32, Option<f32>, Option<f32>)> {
             let font = find_font_for(query, ch)?;
             let font_ref = skrifa::FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
-            let location = font_ref.axes().location(
-                variations
-                    .iter()
-                    .map(|v| (skrifa::Tag::from_be_bytes(v.tag.to_bytes()), v.value)),
-            );
+            let location = location_of(&font_ref, variations);
             let location_ref = LocationRef::from(&location);
             let metrics = Metrics::new(&font_ref, font_size, location_ref);
             Some((metrics.ascent, metrics.x_height, metrics.cap_height))
