@@ -60,6 +60,7 @@ mod iframe;
 mod layout;
 mod media;
 mod mutator;
+mod placeholder;
 /// Pseudo-attributes on a processing instruction, shared by the DOM and the
 /// style-sheet loader.
 pub mod pseudo_attributes;
@@ -126,6 +127,7 @@ pub use node::{
     Attribute, CustomElementRegistry, CustomElementState, Dirtiness, DocumentData, ElementData,
     FormControlState, Node, NodeData, ShadowRootInit, TextNodeData,
 };
+pub use placeholder::PlaceholderText;
 pub use parley::FontContext;
 pub use scrolling::{
     PendingScrollEvent, ScrollBehavior, ScrollEventKind, ScrollEventTarget,

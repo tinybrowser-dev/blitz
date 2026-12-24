@@ -776,10 +776,10 @@ impl BaseDocument {
         if !node.flags.is_in_document() {
             return String::new();
         }
-        // Only the eager pseudo-elements take part in the cascade. The lazy
-        // ones (`::marker`, `::backdrop`, …) are recorded in
-        // `docs/limitations.md`.
-        if !pseudo.is_eager() {
+        // Only the eager pseudo-elements and `::placeholder` take part in the
+        // cascade. The other lazy ones (`::marker`, `::backdrop`, …) are recorded
+        // in `docs/limitations.md`.
+        if !pseudo.is_eager() && pseudo != PseudoElement::Placeholder {
             return String::new();
         }
         // A generated `::before`/`::after` is laid out as a box of its own, so
@@ -795,9 +795,13 @@ impl BaseDocument {
             return self.resolved_style_value(layout_node, property_name);
         }
         let stored = node.try_stylo_element_data().and_then(|data| data.get());
-        let pseudo_style = stored
-            .and_then(|data| data.styles.pseudos.get(&pseudo).cloned())
-            .or_else(|| self.resolve_undisplayed_pseudo_style(node_id, pseudo));
+        let pseudo_style = if pseudo.is_lazy() {
+            self.lazy_pseudo_style(node_id, pseudo)
+        } else {
+            stored
+                .and_then(|data| data.styles.pseudos.get(&pseudo).cloned())
+                .or_else(|| self.resolve_undisplayed_pseudo_style(node_id, pseudo))
+        };
         let Some(pseudo_style) = pseudo_style else {
             return String::new();
         };
@@ -841,13 +845,17 @@ impl BaseDocument {
         }
         let style = match pseudo {
             Some(pseudo) => {
-                if !pseudo.is_eager() {
+                if !pseudo.is_eager() && pseudo != PseudoElement::Placeholder {
                     return Vec::new();
                 }
-                let stored = node.try_stylo_element_data().and_then(|data| data.get());
-                stored
-                    .and_then(|data| data.styles.pseudos.get(&pseudo).cloned())
-                    .or_else(|| self.resolve_undisplayed_pseudo_style(node_id, pseudo))
+                if pseudo.is_lazy() {
+                    self.lazy_pseudo_style(node_id, pseudo)
+                } else {
+                    let stored = node.try_stylo_element_data().and_then(|data| data.get());
+                    stored
+                        .and_then(|data| data.styles.pseudos.get(&pseudo).cloned())
+                        .or_else(|| self.resolve_undisplayed_pseudo_style(node_id, pseudo))
+                }
             }
             None => match node.primary_styles() {
                 Some(styles) => Some(ServoArc::clone(&styles)),
@@ -1021,13 +1029,13 @@ fn simple_pseudo_element(colons: usize, name: &str) -> ComputedPseudoElement {
         (2, "selection") => ComputedPseudoElement::Cascaded(PseudoElement::Selection),
         (_, "first-line") => ComputedPseudoElement::Cascaded(PseudoElement::FirstLine),
         (_, "first-letter") => ComputedPseudoElement::Cascaded(PseudoElement::FirstLetter),
+        (2, "placeholder") => ComputedPseudoElement::Cascaded(PseudoElement::Placeholder),
         // Pseudo-elements CSSOM knows but the style engine does not cascade.
         (
             2,
             "backdrop"
             | "details-content"
             | "marker"
-            | "placeholder"
             | "file-selector-button"
             | "color-swatch"
             | "grammar-error"

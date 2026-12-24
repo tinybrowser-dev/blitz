@@ -116,6 +116,11 @@ textarea {
     font-family: monospace;
 }
 
+/* https://drafts.csswg.org/css-pseudo-4/#placeholder-pseudo, in Chromium's grey */
+::placeholder {
+    color: #757575;
+}
+
 /* https://html.spec.whatwg.org/multipage/rendering.html#form-controls */
 input,
 button,

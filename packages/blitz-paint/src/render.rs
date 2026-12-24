@@ -1107,9 +1107,66 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    // https://html.spec.whatwg.org/multipage/input.html#the-placeholder-attribute
+    fn draw_placeholder_text(
+        &self,
+        scene: &mut impl PaintScene,
+        input_data: &TextInputData,
+        pos: Point,
+    ) {
+        let content_box = self.frame.content_box();
+        let Some(placeholder) = self
+            .context
+            .dom
+            .placeholder_text(self.node.id, content_box.width() as f32)
+        else {
+            return;
+        };
+
+        let centering = if input_data.is_multiline {
+            0.0
+        } else {
+            ((content_box.height() - f64::from(placeholder.layout.height())) / 2.0).max(0.0)
+        };
+        let subpixel_offset = input_data.content_box_subpixel_offset;
+        let transform = self.transform
+            * Affine::translate((
+                (pos.x + subpixel_offset.x as f64) * self.scale,
+                (pos.y + subpixel_offset.y as f64) * self.scale + centering,
+            ));
+
+        self.context.layer_manager.maybe_with_layer(
+            scene,
+            placeholder.opacity < 1.0,
+            BlendMode::default(),
+            placeholder.opacity,
+            self.transform,
+            &content_box,
+            None,
+            None,
+            |scene| {
+                crate::text::stroke_text(
+                    scene,
+                    placeholder.layout.lines(),
+                    self.context.dom,
+                    LineTransforms::horizontal(transform),
+                    TextPaintOptions {
+                        scale: self.scale,
+                        brush_override: Some(placeholder.color.as_srgb_color()),
+                        hint: self.visual_zoom == 1.0,
+                    },
+                    self.node.id,
+                    &mut self.context.draw_text_context.borrow_mut(),
+                );
+            },
+        );
+    }
+
     fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
         // Render the text in text inputs
         if let Some(input_data) = self.text_input {
+            self.draw_placeholder_text(scene, input_data, pos);
+
             // For single-line inputs, add an offset to vertically center the text input layout
             // within the content box of it's node.
             let y_offset = self.node.text_input_v_centering_offset();

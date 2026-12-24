@@ -303,6 +303,34 @@ impl crate::document::BaseDocument {
         })
     }
 
+    /// The style of a lazily cascaded pseudo-element such as `::placeholder`, which the style
+    /// traversal never computes.
+    pub fn lazy_pseudo_style(
+        &self,
+        node_id: NodeId,
+        pseudo: PseudoElement,
+    ) -> Option<Arc<ComputedValues>> {
+        let node = self.nodes.get(node_id)?;
+        if !node.is_element() || !node.flags.is_in_document() {
+            return None;
+        }
+        let primary = match node.primary_styles() {
+            Some(styles) => Arc::clone(&styles),
+            None => self.resolve_undisplayed_style(node_id)?,
+        };
+        self.with_style_context(|context| {
+            context.shared.stylist.lazily_compute_pseudo_element_style(
+                &context.shared.guards,
+                BlitzNode(node),
+                &pseudo,
+                RuleInclusion::All,
+                &primary,
+                false,
+                None,
+            )
+        })
+    }
+
     /// The primary and eager pseudo-element styles of an element the regular
     /// style traversal skipped because it lives inside a `display: none`
     /// subtree.
