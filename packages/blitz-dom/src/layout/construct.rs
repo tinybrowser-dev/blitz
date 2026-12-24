@@ -1003,10 +1003,17 @@ fn create_text_editor(
         .map(|s| stylo_to_parley::base_direction(s.clone_direction(), s.clone_unicode_bidi()))
         .unwrap_or(parley::BaseDirection::Auto);
 
-    let initial_text = if is_multiline {
-        node.text_content()
-    } else {
-        node.attr(local_name!("value")).unwrap_or("").to_string()
+    // A dirty value replaces the attribute or child text, also when it was set before the
+    // control had an editor.
+    // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-value
+    let dirty_value = node
+        .element_data()
+        .filter(|element| element.form_state.dirty_value())
+        .map(|element| element.form_state.value().to_string());
+    let initial_text = match dirty_value {
+        Some(value) => value,
+        None if is_multiline => node.text_content(),
+        None => node.attr(local_name!("value")).unwrap_or("").to_string(),
     };
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();

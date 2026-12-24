@@ -958,10 +958,11 @@ impl DocumentMutator<'_> {
         let mut selection_changed = false;
         // Update text input value
         if name.local == local_name!("value") {
-            if !element.form_state.dirty_value() && element.name.local == local_name!("input") {
+            let dirty_value = element.form_state.dirty_value();
+            if !dirty_value && element.name.local == local_name!("input") {
                 element.store_value(String::new(), Dirtiness::Keep);
             }
-            if let Some(input_data) = element.text_input_data_mut() {
+            if !dirty_value && let Some(input_data) = element.text_input_data_mut() {
                 if input_data.editor.raw_text() != "" {
                     let previous = input_data.selection_endpoints();
                     input_data.set_text(
