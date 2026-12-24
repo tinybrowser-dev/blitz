@@ -5382,6 +5382,63 @@ impl BaseDocument {
 
     // Text selection methods
 
+    /// Select the caret, word or line of a text control that a single, double or triple
+    /// click at a viewport point in CSS pixels selects
+    /// (<https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#textFieldSelection>).
+    /// `None` if `node_id` is not a text control.
+    pub fn select_text_control_at(
+        &mut self,
+        node_id: NodeId,
+        x: f32,
+        y: f32,
+        click_count: u16,
+    ) -> Option<blitz_traits::events::BlitzSelectEvent> {
+        let hit = self.hit(x, y).filter(|hit| hit.node_id == node_id);
+        let scroll = self.viewport_scroll();
+        let node = self.get_node(node_id)?;
+        let input = node.element_data()?.text_input_data()?;
+        let local = hit.map_or_else(
+            || {
+                let origin = node.absolute_position(0.0, 0.0);
+                taffy::Point {
+                    x: x + scroll.x as f32 - origin.x,
+                    y: y + scroll.y as f32 - origin.y,
+                }
+            },
+            |hit| taffy::Point { x: hit.x, y: hit.y },
+        );
+        let layout = node.final_layout();
+        let (scroll_x, scroll_y) = if input.is_multiline {
+            (0.0, input.scroll_offset)
+        } else {
+            (input.scroll_offset, 0.0)
+        };
+        let point = taffy::Point {
+            x: local.x - layout.padding.left - layout.border.left + scroll_x,
+            y: local.y
+                - layout.padding.top
+                - layout.border.top
+                - node.text_input_v_centering_offset() as f32
+                + scroll_y,
+        };
+
+        let SpecialElementData::TextInput(input) =
+            &mut self.nodes[node_id].data.downcast_element_mut()?.special_data
+        else {
+            return None;
+        };
+        input.click_at_point(
+            &mut self.font_ctx.lock().unwrap(),
+            &mut self.layout_ctx,
+            point,
+            click_count,
+            false,
+        );
+        let selection = input.selection_data();
+        self.request_redraw();
+        Some(selection)
+    }
+
     /// Find the text position (inline_root_id, byte_offset) at a viewport-relative
     /// point in CSS pixels.
     pub fn find_text_position(&self, x: f32, y: f32) -> Option<(NodeId, usize)> {
