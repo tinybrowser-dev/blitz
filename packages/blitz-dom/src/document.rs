@@ -366,6 +366,9 @@ pub struct BaseDocument {
     /// This is never a layout-generated (anonymous) node, so it remains valid
     /// across box-tree reconstruction.
     pub(crate) hover_node_id: Option<NodeId>,
+    /// The elements that were given the hover state, outermost first. The tree can
+    /// change under them, so this is what gets cleared, not a recomputed chain.
+    pub(crate) hover_chain: Vec<NodeId>,
     /// The node an ongoing drag is over (if any). In a parent document this is the
     /// sub-document's node while the drag is over a sub-document.
     pub(crate) drag_target_node_id: Option<NodeId>,
@@ -392,6 +395,8 @@ pub struct BaseDocument {
     pub(crate) ime_composition: Option<ImeComposition>,
     /// The node which is currently active (if any)
     pub(crate) active_node_id: Option<NodeId>,
+    /// The elements that were given the active state, outermost first.
+    pub(crate) active_chain: Vec<NodeId>,
     /// The node which recieved a mousedown event (if any)
     pub(crate) mousedown_node_id: Option<NodeId>,
     /// The timestamp of the last mousedown event (for double-click detection)
@@ -981,6 +986,7 @@ impl BaseDocument {
             inline_scratch: InlineBuilderScratch::default(),
 
             hover_node_id: None,
+            hover_chain: Vec::new(),
             drag_target_node_id: None,
             hover_hit_node_id: None,
             hover_node_is_text: false,
@@ -991,6 +997,7 @@ impl BaseDocument {
             focused_input_committed_value: None,
             ime_composition: None,
             active_node_id: None,
+            active_chain: Vec::new(),
             mousedown_node_id: None,
             has_active_animations: false,
             subdoc_is_animating: false,
@@ -1941,22 +1948,6 @@ impl BaseDocument {
         self.nodes.remove(node_id)
     }
 
-    /// The nearest element ancestor of `node_id` that is still in the
-    /// document. Used to retarget hover/active state when the node they
-    /// reference is removed. Tolerates already-removed ancestors (subtree
-    /// teardown proceeds root-first) by giving up and returning `None`.
-    fn nearest_surviving_element_ancestor(&self, node_id: NodeId) -> Option<NodeId> {
-        let mut current = self.get_node(node_id)?.parent;
-        while let Some(id) = current {
-            let node = self.get_node(id)?;
-            if node.is_element() && node.flags.is_in_document() {
-                return Some(id);
-            }
-            current = node.parent;
-        }
-        None
-    }
-
     /// Clear any interaction state (hover/active/focus/mousedown/selection/
     /// drag/scrollbar) that references `node_id`, which is being removed from
     /// the document, running the usual teardown steps. `node_id` must still be
@@ -1965,15 +1956,10 @@ impl BaseDocument {
     /// This matches browser semantics (WebKit `hoveredElementDidDetach` /
     /// `elementInActiveChainDidDetach`, Blink `HoveredElementDetached` /
     /// `ActiveChainNodeDetached`):
-    /// - Hover and active retarget to the nearest surviving element ancestor
-    ///   as a *transient bridge*: the HOVER/ACTIVE element-state bits along
-    ///   the surviving chain stay lit (no one-frame gap in `:hover`/`:active`
-    ///   styling), and the subsequent hover diff can unset exactly the right
-    ///   bits. Hover is then re-resolved against the pointer position by
-    ///   [`Self::refresh_hover`] at the end of the next resolve pass (the
-    ///   analogue of WebKit's "fake mouse move"), which corrects the bridge
-    ///   value — including cases where the removed node overflowed its
-    ///   ancestor's box, so the ancestor was never truly under the pointer.
+    /// - When the node is on the hover or active chain, the chain is cut there:
+    ///   it and everything below it in the flat tree lose the state, and its flat
+    ///   tree parent becomes the hovered or active node. The next
+    ///   [`Self::refresh_hover`] corrects the hovered node from the pointer.
     /// - Focus resets to the body (encoded as `None`), running blur
     ///   side-effects (clearing focus element state and disabling IME for
     ///   text inputs).
@@ -1983,15 +1969,31 @@ impl BaseDocument {
         }
 
         self.reset_ime_composition(node_id);
-        if self.hover_node_id == Some(node_id) {
-            self.hover_node_id = self.nearest_surviving_element_ancestor(node_id);
+        if let Some(at) = self.hover_chain.iter().position(|&id| id == node_id) {
+            let detached = self.hover_chain.split_off(at);
+            self.move_state_along(
+                &detached,
+                &[],
+                ElementState::HOVER,
+                Node::hover,
+                Node::unhover,
+            );
+            self.hover_node_id = self.hover_chain.last().copied();
             self.hover_node_is_text = false;
         }
         if self.hover_hit_node_id == Some(node_id) {
             self.hover_hit_node_id = None;
         }
-        if self.active_node_id == Some(node_id) {
-            self.active_node_id = self.nearest_surviving_element_ancestor(node_id);
+        if let Some(at) = self.active_chain.iter().position(|&id| id == node_id) {
+            let detached = self.active_chain.split_off(at);
+            self.move_state_along(
+                &detached,
+                &[],
+                ElementState::ACTIVE,
+                Node::active,
+                Node::unactive,
+            );
+            self.active_node_id = self.active_chain.last().copied();
         }
         if self.focus_node_id == Some(node_id) {
             let shell_provider = self.shell_provider.clone();
@@ -4269,6 +4271,35 @@ impl BaseDocument {
         }
     }
 
+    /// Move an element state from the chain that has it to `new_chain`, both
+    /// outermost first. Nodes of the old chain may be detached or gone by now.
+    fn move_state_along(
+        &mut self,
+        old_chain: &[NodeId],
+        new_chain: &[NodeId],
+        state: ElementState,
+        set: fn(&mut Node),
+        clear: fn(&mut Node),
+    ) {
+        let shared = old_chain
+            .iter()
+            .zip(new_chain)
+            .take_while(|(old, new)| old == new)
+            .count();
+        let cleared = old_chain[shared..].iter().map(|&id| (id, clear));
+        let marked = new_chain[shared..].iter().map(|&id| (id, set));
+        for (id, apply) in cleared.chain(marked) {
+            let Some(node) = self.nodes.get(id) else {
+                continue;
+            };
+            if node.flags.is_in_document() {
+                self.snapshot_node_and(id, state, apply);
+            } else {
+                apply(&mut self.nodes[id]);
+            }
+        }
+    }
+
     /// Make the hovered node the active one. Returns whether there is one.
     pub fn active_node(&mut self) -> bool {
         let Some(hover_node_id) = self.get_hover_node_id() else {
@@ -4283,7 +4314,6 @@ impl BaseDocument {
         if self.active_node_id == Some(node_id) {
             return;
         }
-        self.unactive_node();
 
         debug_assert!(
             self.get_node(node_id)
@@ -4291,23 +4321,29 @@ impl BaseDocument {
             "interaction state must reference DOM nodes, not layout-generated nodes"
         );
 
-        for id in self.flat_tree_element_ancestors(Some(node_id)) {
-            self.snapshot_node_and(id, ElementState::ACTIVE, |node| node.active());
-        }
-
+        let old_chain = std::mem::take(&mut self.active_chain);
+        let new_chain = self.flat_tree_element_ancestors(Some(node_id));
+        self.move_state_along(
+            &old_chain,
+            &new_chain,
+            ElementState::ACTIVE,
+            Node::active,
+            Node::unactive,
+        );
+        self.active_chain = new_chain;
         self.active_node_id = Some(node_id);
     }
 
     pub fn unactive_node(&mut self) -> bool {
-        let Some(active_node_id) = self.active_node_id.take() else {
-            return false;
-        };
-
-        for id in self.flat_tree_element_ancestors(Some(active_node_id)) {
-            self.snapshot_node_and(id, ElementState::ACTIVE, |node| node.unactive());
-        }
-
-        true
+        let old_chain = std::mem::take(&mut self.active_chain);
+        self.move_state_along(
+            &old_chain,
+            &[],
+            ElementState::ACTIVE,
+            Node::active,
+            Node::unactive,
+        );
+        self.active_node_id.take().is_some()
     }
 
     /// The scrollbar thumb currently under the pointer, if any.
@@ -4436,31 +4472,29 @@ impl BaseDocument {
         self.hover_hit_node_id = hit_node_id;
         self.hover_node_is_text = is_text;
 
-        // Return early if the new node is the same as the already-hovered node
-        if hover_node_id == self.hover_node_id {
+        // The same node can sit under other ancestors than before, after a slot
+        // change or a move, so the chains are compared too.
+        let new_chain = self.flat_tree_element_ancestors(hover_node_id);
+        let node_changed = hover_node_id != self.hover_node_id;
+        if !node_changed && new_chain == self.hover_chain {
             return false;
         }
 
-        let old_node_path = self.flat_tree_element_ancestors(self.hover_node_id);
-        let new_node_path = self.flat_tree_element_ancestors(hover_node_id);
-        let same_count = old_node_path
-            .iter()
-            .zip(&new_node_path)
-            .take_while(|(o, n)| o == n)
-            .count();
-        for &id in old_node_path.iter().skip(same_count) {
-            self.snapshot_node_and(id, ElementState::HOVER, |node| node.unhover());
-        }
-        for &id in new_node_path.iter().skip(same_count) {
-            self.snapshot_node_and(id, ElementState::HOVER, |node| node.hover());
-        }
-
+        let old_chain = std::mem::take(&mut self.hover_chain);
+        self.move_state_along(
+            &old_chain,
+            &new_chain,
+            ElementState::HOVER,
+            Node::hover,
+            Node::unhover,
+        );
+        self.hover_chain = new_chain;
         self.hover_node_id = hover_node_id;
 
         // Request redraw
         self.request_redraw();
 
-        true
+        node_changed
     }
 
     pub fn clear_hover(&mut self) -> bool {
@@ -4469,16 +4503,17 @@ impl BaseDocument {
         self.last_client_pointer_position = None;
         self.hover_hit_node_id = None;
 
-        let Some(hover_node_id) = self.hover_node_id else {
+        let old_chain = std::mem::take(&mut self.hover_chain);
+        self.move_state_along(
+            &old_chain,
+            &[],
+            ElementState::HOVER,
+            Node::hover,
+            Node::unhover,
+        );
+        if self.hover_node_id.take().is_none() {
             return false;
-        };
-
-        let old_node_path = self.flat_tree_element_ancestors(Some(hover_node_id));
-        for &id in old_node_path.iter() {
-            self.snapshot_node_and(id, ElementState::HOVER, |node| node.unhover());
         }
-
-        self.hover_node_id = None;
         self.hover_node_is_text = false;
 
         // Request redraw
