@@ -10,6 +10,7 @@
 
 use blitz_traits::node_id::NodeId;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::range::Range;
 use stylo_taffy::CopyStyleGetters;
 use thin_vec::ThinVec;
@@ -297,6 +298,13 @@ impl BaseDocument {
             // and listed in tree order, directly after that child (CSS 2.1
             // Appendix E). Boxes whose layout-parent chain does not lead through
             // a layout child of this node come after all of them.
+            //
+            // `positions` maps a box to its index among its layout siblings. It is
+            // filled one parent at a time, so that looking up many siblings stays linear.
+            let mut positions: HashMap<NodeId, usize> = HashMap::new();
+            if !self.nodes[node_id].hoisted_children.borrow().is_empty() {
+                positions.extend(children.iter().enumerate().map(|(index, &id)| (id, index)));
+            }
             let mut hoisted_past_parent: Vec<(usize, NodeId)> = self.nodes[node_id]
                 .hoisted_children
                 .borrow()
@@ -310,7 +318,7 @@ impl BaseDocument {
                 .map(|id| {
                     let anchor = self
                         .layout_child_containing(node_id, id)
-                        .and_then(|anchor| children.iter().position(|&c| c == anchor))
+                        .and_then(|anchor| positions.get(&anchor).copied())
                         .unwrap_or(children.len());
                     (anchor, id)
                 })
@@ -384,11 +392,13 @@ impl BaseDocument {
                 // before the ones hoisted out of it: put them all in tree order.
                 if has_hoisted {
                     let mut keyed = std::mem::take(&mut self.scratch.keyed_children);
-                    keyed[first_keyed..]
-                        .sort_by_cached_key(|&(_, id)| self.box_tree_path(child_id, id));
+                    keyed[first_keyed..].sort_by_cached_key(|&(_, id)| {
+                        self.box_tree_path(child_id, id, &mut positions)
+                    });
                     self.scratch.keyed_children = keyed;
-                    entries[first_entry..]
-                        .sort_by_cached_key(|entry| self.box_tree_path(child_id, entry.node_id));
+                    entries[first_entry..].sort_by_cached_key(|entry| {
+                        self.box_tree_path(child_id, entry.node_id, &mut positions)
+                    });
                 }
             }
             for &(_, hoisted_id) in &hoisted_past_parent[next_hoisted..] {
@@ -441,19 +451,24 @@ impl BaseDocument {
 
     /// The child indices that lead from `ancestor_id` down to `id` in the box
     /// tree. Comparing two paths compares the boxes in tree order.
-    fn box_tree_path(&self, ancestor_id: NodeId, id: NodeId) -> Vec<usize> {
+    fn box_tree_path(
+        &self,
+        ancestor_id: NodeId,
+        id: NodeId,
+        positions: &mut HashMap<NodeId, usize>,
+    ) -> Vec<usize> {
         let mut path = Vec::new();
         let mut current = id;
         while current != ancestor_id {
             let Some(parent) = self.nodes[current].layout_parent.get() else {
                 break;
             };
-            let siblings = self.nodes[parent].layout_children.borrow();
-            path.extend(
-                siblings
-                    .as_ref()
-                    .and_then(|siblings| siblings.iter().position(|&c| c == current)),
-            );
+            if !positions.contains_key(&current)
+                && let Some(siblings) = self.nodes[parent].layout_children.borrow().as_ref()
+            {
+                positions.extend(siblings.iter().enumerate().map(|(index, &id)| (id, index)));
+            }
+            path.extend(positions.get(&current).copied());
             current = parent;
         }
         path.reverse();
