@@ -3653,6 +3653,10 @@ impl BaseDocument {
         node.set_has_snapshot(true);
         node.snapshot_handled()
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        // The style traversal only reaches a snapshot below dirty ancestors, and
+        // the flush discards the snapshots it did not reach.
+        node.mark_ancestors_dirty();
+        self.has_changes = true;
 
         // A snapshot records the element's state/attributes as they were *before the first
         // mutation* since the last style flush (matching Gecko's ServoElementSnapshot
