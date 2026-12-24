@@ -47,12 +47,11 @@ impl BaseDocument {
         };
 
         let mut text_style = stylo_to_parley::style(node_id, &style);
-        text_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
-        text_style.text_wrap_mode = if input.is_multiline {
-            parley::TextWrapMode::Wrap
-        } else {
-            parley::TextWrapMode::NoWrap
-        };
+        // A textarea's placeholder wraps as its `white-space` says; an input's stays on one line.
+        if !input.is_multiline {
+            text_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+            text_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+        }
 
         let mut layout = parley::Layout::new();
         let mut layout_ctx = parley::LayoutContext::new();

@@ -114,6 +114,8 @@ button {
 
 textarea {
     font-family: monospace;
+    /* https://html.spec.whatwg.org/multipage/rendering.html#form-controls */
+    white-space: pre-wrap;
 }
 
 /* https://html.spec.whatwg.org/multipage/rendering.html#form-controls — the control font

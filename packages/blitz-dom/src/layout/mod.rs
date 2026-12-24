@@ -357,8 +357,9 @@ impl LayoutPassState<'_> {
                         number(local_name!("cols")).filter(|cols| *cols > 0),
                         number(local_name!("rows")).filter(|rows| *rows > 0),
                         // `size` does not apply to the Number state.
-                        number(local_name!("size"))
-                            .filter(|_| element_data.input_type_keyword() != "number"),
+                        number(local_name!("size")).filter(|size| {
+                            *size > 0 && element_data.input_type_keyword() != "number"
+                        }),
                     );
                     let (average, maximum) = node.primary_styles().map_or((8.0, 16.0), |style| {
                         character_widths(
@@ -376,7 +377,7 @@ impl LayoutPassState<'_> {
                         }
                     } else {
                         taffy::Size {
-                            // https://html.spec.whatwg.org/multipage/rendering.html#converting-a-character-width-to-pixels — Chromium and Firefox take a `size` of 0 as 20.
+                            // https://html.spec.whatwg.org/multipage/rendering.html#converting-a-character-width-to-pixels — Chromium, Firefox and WPT take a `size` of 0 as 20.
                             width: (size.unwrap_or(20) as f32 - 1.0) * average + maximum,
                             // A text field's line is never shorter than `line-height: normal`.
                             height: line_height.max(font_size.unwrap_or(16.0) * 1.2),
