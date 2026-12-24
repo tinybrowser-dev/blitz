@@ -750,13 +750,13 @@ impl Node {
 
     // https://dom.spec.whatwg.org/#find-a-slot
     pub fn assigned_slot_id(&self) -> Option<NodeId> {
+        let parent_id = self.parent?;
+        let sr_id = self.with(parent_id).element_data()?.shadow_root?;
         let desired = match &self.data {
             NodeData::Element(el) => el.attr(local_name!("slot")).unwrap_or(""),
             NodeData::Text(_) => "",
             _ => return None,
         };
-        let parent_id = self.parent?;
-        let sr_id = self.with(parent_id).element_data()?.shadow_root?;
         if self.with(sr_id).has_manual_slot_assignment() {
             return self.first_slot(sr_id, |slot| {
                 slot.manually_assigned_nodes().contains(&self.id)
