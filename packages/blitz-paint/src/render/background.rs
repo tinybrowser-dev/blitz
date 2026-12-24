@@ -4,9 +4,11 @@ use crate::gradient::to_peniko_gradient;
 use anyrender::{AntiAliasing, NonUniformRoundedRect, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::NodeId;
-use blitz_dom::node::{ImageData, ImageResourceData};
+use blitz_dom::node::{ImageData, ImageResourceData, RasterImageData};
 use kurbo::{self, Affine, Point, Rect, Shape, Size, Vec2};
 use peniko::{self, BlendMode, Compose, Fill, Mix};
+#[cfg(feature = "svg")]
+use std::sync::Arc;
 use style::{
     computed_values::border_collapse::T as BorderCollapse,
     properties::{
@@ -465,6 +467,44 @@ impl ElementCx<'_, '_> {
         false
     }
 
+    /// The positioning area, the transform into the scene and the painting area of a layer.
+    fn layer_areas(&self, layer: &ImageLayerStyles) -> (Rect, Affine, Rect) {
+        // For a fixed layer the positioning area (the viewport) already covers
+        // everything visible, so it also serves as the clip rect (no extension
+        // towards the clip box is needed).
+        if self.layer_is_fixed(layer) {
+            let (viewport_rect, transform) = self.fixed_positioning_area();
+            return (viewport_rect, transform, viewport_rect);
+        }
+        // The tiles cover the clip box as well as the positioning box. They
+        // coincide for an element's own background, but the canvas background
+        // clips to the canvas while positioning against the root element's box.
+        let clip_rect = self
+            .canvas_background_paint_area
+            .unwrap_or_else(|| self.box_rect(layer.clip));
+        (self.box_rect(layer.origin), self.transform, clip_rect)
+    }
+
+    /// The position and size of a layer's tile, in device pixels.
+    fn tile_geometry(
+        &self,
+        layer: &ImageLayerStyles,
+        origin_rect: Rect,
+        size_mode: BackgroundSizeComputeMode,
+    ) -> (Point, Size) {
+        let (bg_pos, bg_size) = compute_layer_position_and_size(
+            layer,
+            origin_rect.width() / self.scale,
+            origin_rect.height() / self.scale,
+            size_mode,
+        );
+        (
+            (bg_pos.to_vec2() * self.scale).to_point(),
+            bg_size * self.scale,
+        )
+    }
+
+    // https://drafts.csswg.org/css-backgrounds-3/#background-repeat
     #[cfg(feature = "svg")]
     fn draw_svg_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
         let Some(bg_image) = layer.image_data else {
@@ -479,15 +519,6 @@ impl ElementCx<'_, '_> {
             return;
         }
 
-        let (origin_rect, base_transform) = if self.layer_is_fixed(layer) {
-            self.fixed_positioning_area()
-        } else {
-            (self.box_rect(layer.origin), self.transform)
-        };
-
-        let frame_w = (origin_rect.width() / self.scale) as f32;
-        let frame_h = (origin_rect.height() / self.scale) as f32;
-
         // Size the SVG per the CSS default sizing algorithm
         // (https://drafts.csswg.org/css-images/#default-sizing). An SVG image
         // may lack an intrinsic width, height, and/or aspect ratio, so each is
@@ -501,10 +532,10 @@ impl ElementCx<'_, '_> {
         }
         .filter(|r| r.is_finite() && *r > 0.0);
 
-        let bg_size = compute_layer_size(
+        let (origin_rect, base_transform, clip_rect) = self.layer_areas(layer);
+        let (bg_pos, bg_size) = self.tile_geometry(
             layer,
-            frame_w,
-            frame_h,
+            origin_rect,
             BackgroundSizeComputeMode::Intrinsic {
                 width: intrinsic_width,
                 height: intrinsic_height,
@@ -512,30 +543,92 @@ impl ElementCx<'_, '_> {
             },
         );
 
-        if bg_size.width <= 0.0 || bg_size.height <= 0.0 {
+        if !(bg_size.width > 0.0 && bg_size.height > 0.0) {
             return;
         }
 
-        let viewport = super::svg_viewport_affine(
-            svg,
-            (bg_size.width * self.scale) as f32,
-            (bg_size.height * self.scale) as f32,
+        let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
+        let x = explicit_axis_tiling(
+            *repeat_x,
+            origin_rect.x0,
+            origin_rect.width(),
+            clip_rect.x0,
+            clip_rect.width(),
+            bg_pos.x,
+            bg_size.width,
+        );
+        let y = explicit_axis_tiling(
+            *repeat_y,
+            origin_rect.y0,
+            origin_rect.height(),
+            clip_rect.y0,
+            clip_rect.height(),
+            bg_pos.y,
+            bg_size.height,
         );
 
-        let bg_pos = compute_layer_position(
-            layer,
-            frame_w - bg_size.width as f32,
-            frame_h - bg_size.height as f32,
+        // Many tiles are cheap only when the image is rasterized once and repeated by the
+        // sampler. A single tile, or one too large to rasterize, stays vector.
+        if u64::from(x.count) * u64::from(y.count) > 1 {
+            if let Some(tile) = self.rasterize_svg_tile(svg, bg_size) {
+                let quality = to_image_quality(self.style.clone_image_rendering());
+                self.fill_raster_tiles(scene, layer, &tile, quality, bg_pos, bg_size);
+                return;
+            }
+        }
+
+        let viewport = super::svg_viewport_affine(svg, bg_size.width as f32, bg_size.height as f32);
+        for hc in 0..y.count {
+            for wc in 0..x.count {
+                let transform = base_transform
+                    * Affine::translate((
+                        x.translate + f64::from(wc) * x.stride,
+                        y.translate + f64::from(hc) * y.stride,
+                    ))
+                    * viewport;
+                self.context.draw_svg_image(scene, &svg.tree, transform);
+            }
+        }
+    }
+
+    /// One tile of an SVG image at the resolution it is shown at, or `None` if the tile is too
+    /// large to keep as pixels.
+    #[cfg(feature = "svg")]
+    fn rasterize_svg_tile(
+        &self,
+        svg: &blitz_dom::node::SvgImageData,
+        tile: Size,
+    ) -> Option<RasterImageData> {
+        const MAX_TILE_PIXELS: f64 = (1024 * 1024) as f64;
+
+        let [a, b, c, d, _, _] = self.transform.as_coeffs();
+        let width = (tile.width * a.hypot(b)).ceil().max(1.0);
+        let height = (tile.height * c.hypot(d)).ceil().max(1.0);
+        if !(width * height <= MAX_TILE_PIXELS) {
+            return None;
+        }
+
+        let mut painter =
+            anyrender_tiny_skia::TinySkiaScenePainter::new(width as u32, height as u32);
+        anyrender_svg::render_svg_tree(
+            &mut painter,
+            &svg.tree,
+            super::svg_viewport_affine(svg, width as f32, height as f32),
         );
-
-        let transform = base_transform
-            * kurbo::Affine::translate((
-                origin_rect.x0 + bg_pos.x * self.scale,
-                origin_rect.y0 + bg_pos.y * self.scale,
-            ))
-            * viewport;
-
-        self.context.draw_svg_image(scene, &svg.tree, transform);
+        let pixels = painter
+            .pixmap()
+            .pixels()
+            .iter()
+            .flat_map(|pixel| {
+                let color = pixel.demultiply();
+                [color.red(), color.green(), color.blue(), color.alpha()]
+            })
+            .collect();
+        Some(RasterImageData::new(
+            width as u32,
+            height as u32,
+            Arc::new(pixels),
+        ))
     }
 
     fn draw_raster_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
@@ -549,36 +642,34 @@ impl ElementCx<'_, '_> {
         let image_rendering = self.style.clone_image_rendering();
         let quality = to_image_quality(image_rendering);
 
-        let (origin_rect, base_transform) = if self.layer_is_fixed(layer) {
-            self.fixed_positioning_area()
-        } else {
-            (self.box_rect(layer.origin), self.transform)
-        };
+        let (origin_rect, _, _) = self.layer_areas(layer);
+        let (bg_pos, bg_size) = self.tile_geometry(
+            layer,
+            origin_rect,
+            BackgroundSizeComputeMode::Size(image_data.width as f32, image_data.height as f32),
+        );
+
+        self.fill_raster_tiles(scene, layer, image_data, quality, bg_pos, bg_size);
+    }
+
+    fn fill_raster_tiles(
+        &self,
+        scene: &mut impl PaintScene,
+        layer: &ImageLayerStyles,
+        image_data: &RasterImageData,
+        quality: peniko::ImageQuality,
+        bg_pos: Point,
+        bg_size: Size,
+    ) {
+        let (origin_rect, base_transform, clip_rect) = self.layer_areas(layer);
 
         let image_width = image_data.width as f64;
         let image_height = image_data.height as f64;
-
-        let (bg_pos, bg_size) = compute_layer_position_and_size(
-            layer,
-            origin_rect.width() / self.scale,
-            origin_rect.height() / self.scale,
-            BackgroundSizeComputeMode::Size(image_width as f32, image_height as f32),
-        );
-
-        let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
-        let bg_size = bg_size * self.scale;
 
         let x_ratio = bg_size.width / image_width;
         let y_ratio = bg_size.height / image_height;
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
-
-        // The tiles cover the clip box as well as the positioning box. They
-        // coincide for an element's own background, but the canvas background
-        // clips to the canvas while positioning against the root element's box.
-        let clip_rect = self
-            .canvas_background_paint_area
-            .unwrap_or_else(|| self.box_rect(layer.clip));
 
         let x = raster_axis_tiling(
             *repeat_x,
@@ -636,34 +727,13 @@ impl ElementCx<'_, '_> {
         gradient: &StyloGradient,
         layer: &ImageLayerStyles,
     ) {
-        // For a fixed layer the positioning area (the viewport) already covers
-        // everything visible, so it also serves as the clip rect (no extension
-        // towards the clip box is needed).
-        let (origin_rect, base_transform, clip_rect) = if self.layer_is_fixed(layer) {
-            let (viewport_rect, transform) = self.fixed_positioning_area();
-            (viewport_rect, transform, viewport_rect)
-        } else {
-            (
-                self.box_rect(layer.origin),
-                self.transform,
-                self.canvas_background_paint_area
-                    .unwrap_or_else(|| self.box_rect(layer.clip)),
-            )
-        };
-
-        let (bg_pos, bg_size) = compute_layer_position_and_size(
-            layer,
-            origin_rect.width() / self.scale,
-            origin_rect.height() / self.scale,
-            BackgroundSizeComputeMode::Auto,
-        );
-
-        let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
-        let bg_size = bg_size * self.scale;
+        let (origin_rect, base_transform, clip_rect) = self.layer_areas(layer);
+        let (bg_pos, bg_size) =
+            self.tile_geometry(layer, origin_rect, BackgroundSizeComputeMode::Auto);
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
 
-        let x = gradient_axis_tiling(
+        let x = explicit_axis_tiling(
             *repeat_x,
             origin_rect.x0,
             origin_rect.width(),
@@ -672,7 +742,7 @@ impl ElementCx<'_, '_> {
             bg_pos.x,
             bg_size.width,
         );
-        let y = gradient_axis_tiling(
+        let y = explicit_axis_tiling(
             *repeat_y,
             origin_rect.y0,
             origin_rect.height(),
@@ -743,25 +813,20 @@ fn compute_layer_position_and_size(
 
     let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
 
-    let bg_size = if matches!(repeat_x, Round) && matches!(repeat_y, Round) {
-        let count = (container_w / bg_size.width).round();
-        let width = container_w / count;
-
-        let count = (container_h / bg_size.height).round();
-        let height = container_h / count;
-
-        Size::new(width, height)
-    } else if matches!(repeat_x, Round) {
-        let count = (container_w / bg_size.width).round();
-        let width = container_w / count;
-        Size::new(width, bg_size.height)
-    } else if matches!(repeat_y, Round) {
-        let count = (container_h / bg_size.height).round();
-        let height = container_h / count;
-        Size::new(bg_size.width, height)
-    } else {
-        bg_size
-    };
+    // https://drafts.csswg.org/css-backgrounds-3/#valdef-background-repeat-round
+    let round = |container: f64, tile: f64| container / (container / tile).round().max(1.0);
+    let bg_size = Size::new(
+        if matches!(repeat_x, Round) {
+            round(container_w, bg_size.width)
+        } else {
+            bg_size.width
+        },
+        if matches!(repeat_y, Round) {
+            round(container_h, bg_size.height)
+        } else {
+            bg_size.height
+        },
+    );
 
     (bg_pos, bg_size)
 }
@@ -994,11 +1059,11 @@ fn raster_axis_tiling(
     }
 }
 
-/// Per-axis placement and tiling for a gradient layer. Unlike raster images,
-/// gradients cannot rely on brush repetition, so `Repeat`/`Round` also produce
-/// explicit tiles. When the clip box extends beyond the origin box, tiling
+/// Per-axis placement and tiling for a layer drawn tile by tile (gradients and vector
+/// images). Unlike raster images these cannot rely on brush repetition, so `Repeat`/`Round`
+/// also produce explicit tiles. When the clip box extends beyond the origin box, tiling
 /// starts from the clip box edge so the pattern covers the whole clipped area.
-fn gradient_axis_tiling(
+fn explicit_axis_tiling(
     repeat: BackgroundRepeatKeyword,
     origin_start: f64,
     origin_len: f64,
