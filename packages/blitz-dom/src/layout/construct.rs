@@ -464,22 +464,15 @@ fn collect_layout_children_with_wrap(
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
-        if matches!(tag_name, "input" | "textarea") {
-            let type_attr: Option<&str> = doc.nodes[container_node_id]
-                .data
-                .downcast_element()
-                .and_then(|el| el.attr(local_name!("type")));
-            if tag_name == "textarea" {
-                create_text_editor(doc, container_node_id, true, false);
+        if tag_name == "textarea" {
+            create_text_editor(doc, container_node_id, true, false);
+            return;
+        } else if tag_name == "input" {
+            let kind = el.input_type_keyword();
+            if el.is_text_field() {
+                create_text_editor(doc, container_node_id, false, kind == "password");
                 return;
-            } else if matches!(
-                type_attr,
-                None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
-            ) {
-                let is_password = type_attr == Some("password");
-                create_text_editor(doc, container_node_id, false, is_password);
-                return;
-            } else if matches!(type_attr, Some("checkbox" | "radio")) {
+            } else if matches!(kind.as_str(), "checkbox" | "radio") {
                 create_checkbox_input(doc, container_node_id);
                 return;
             }

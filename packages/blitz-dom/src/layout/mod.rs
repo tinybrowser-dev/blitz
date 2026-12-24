@@ -5,6 +5,7 @@
 //! This is slower, yes, but happens fast enough that it's not a huge issue.
 
 use crate::node::{ComputedStyleRef, ImageData, NodeData, SpecialElementData};
+use crate::text::parley::document::character_widths;
 use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
 use blitz_traits::node_id::NodeId as DomNodeId;
 use markup5ever::{LocalName, local_name};
@@ -290,6 +291,7 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
+        let font_ctx = self.font_ctx.clone();
         let node = &mut self.nodes[dom_node_id(node_id)];
 
         let font_styles = node.primary_styles().map(|style| {
@@ -342,29 +344,65 @@ impl LayoutPassState<'_> {
                 // })
             }
             NodeData::Element(element_data) | NodeData::AnonymousBlock(element_data) => {
-                // TODO: deduplicate with single-line text input
-                if *element_data.name.local == *"textarea" {
-                    let rows = element_data
-                        .attr(local_name!("rows"))
-                        .and_then(|val| val.parse::<f32>().ok())
-                        .unwrap_or(2.0);
-
-                    let cols = element_data
-                        .attr(local_name!("cols"))
-                        .and_then(|val| val.parse::<f32>().ok());
+                // https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-text-entry-widget
+                // https://html.spec.whatwg.org/multipage/rendering.html#the-textarea-element-2
+                let is_textarea = element_data.name.local == local_name!("textarea");
+                if is_textarea || element_data.is_text_field() {
+                    let number = |name| {
+                        element_data.attr(name).and_then(|value| {
+                            style::servo::attr::parse_unsigned_integer(value.chars()).ok()
+                        })
+                    };
+                    let (cols, rows, size) = (
+                        number(local_name!("cols")).filter(|cols| *cols > 0),
+                        number(local_name!("rows")).filter(|rows| *rows > 0),
+                        // `size` does not apply to the Number state.
+                        number(local_name!("size"))
+                            .filter(|_| element_data.input_type_keyword() != "number"),
+                    );
+                    let (average, maximum) = node.primary_styles().map_or((8.0, 16.0), |style| {
+                        character_widths(
+                            &mut font_ctx.lock().unwrap(),
+                            style.get_font(),
+                            font_size.unwrap_or(16.0),
+                        )
+                    });
+                    let scrollbar = node.layout_style().scrollbar_width();
+                    let line_height = resolved_line_height.unwrap_or(16.0);
+                    let intrinsic = if is_textarea {
+                        taffy::Size {
+                            width: cols.unwrap_or(20) as f32 * average + scrollbar,
+                            height: rows.unwrap_or(2) as f32 * line_height + scrollbar,
+                        }
+                    } else {
+                        taffy::Size {
+                            // https://html.spec.whatwg.org/multipage/rendering.html#converting-a-character-width-to-pixels — Chromium and Firefox take a `size` of 0 as 20.
+                            width: (size.unwrap_or(20) as f32 - 1.0) * average + maximum,
+                            // A text field's line is never shorter than `line-height: normal`.
+                            height: line_height.max(font_size.unwrap_or(16.0) * 1.2),
+                        }
+                    };
+                    // https://drafts.csswg.org/css-sizing-3/#min-content-zero
+                    let compresses = node.primary_styles().is_some_and(|style| {
+                        use style::values::generics::length::{GenericMaxSize, GenericSize};
+                        let position = style.get_position();
+                        matches!(&position.width, GenericSize::LengthPercentage(width) if width.0.has_percentage())
+                            || matches!(&position.max_width, GenericMaxSize::LengthPercentage(width) if width.0.has_percentage())
+                    });
 
                     let output = compute_leaf_layout(
                         inputs,
                         &node.layout_style(),
                         resolve_calc_value,
-                        |_known_size, _available_space| taffy::Size {
-                            width: cols
-                                .map(|cols| cols * font_size.unwrap_or(16.0) * 0.6)
-                                .unwrap_or(300.0),
-                            height: resolved_line_height.unwrap_or(16.0) * rows,
+                        |_known_size, available_space| taffy::Size {
+                            width: match available_space.width {
+                                AvailableSpace::MinContent if compresses => 0.0,
+                                _ => intrinsic.width,
+                            },
+                            height: intrinsic.height,
                         },
                     );
-                    if inputs.run_mode == RunMode::PerformLayout {
+                    if is_textarea && inputs.run_mode == RunMode::PerformLayout {
                         let pb = {
                             let style = node.layout_style();
                             style
@@ -418,24 +456,6 @@ impl LayoutPassState<'_> {
                                         width: min_size,
                                         height: min_size,
                                     }
-                                },
-                            );
-                        }
-                        None
-                        | Some(
-                            "text" | "password" | "email" | "number" | "tel" | "url" | "search",
-                        ) => {
-                            return compute_leaf_layout(
-                                inputs,
-                                &node.layout_style(),
-                                resolve_calc_value,
-                                |_known_size, _available_space| taffy::Size {
-                                    width: match inputs.available_space.width {
-                                        AvailableSpace::Definite(limit) => limit.min(300.0),
-                                        AvailableSpace::MinContent => 0.0,
-                                        AvailableSpace::MaxContent => 300.0,
-                                    },
-                                    height: resolved_line_height.unwrap_or(16.0),
                                 },
                             );
                         }
