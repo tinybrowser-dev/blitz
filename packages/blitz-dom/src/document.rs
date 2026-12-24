@@ -2886,6 +2886,27 @@ impl BaseDocument {
         self.pending_critical_resources.values().copied()
     }
 
+    /// Forgets an image request that no node waits on any more. An embedder that
+    /// queues requests asks before it sends one: a script can replace the
+    /// request in the task that made it, and HTML only fetches what is still
+    /// selected once that script is done
+    /// (<https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data>).
+    pub fn forget_unawaited_image_request(&mut self, key: &ImageKey) -> bool {
+        let Some(by_crossorigin) = self.pending_images.get_mut(&key.url) else {
+            return false;
+        };
+        let unawaited = by_crossorigin
+            .get(&key.crossorigin)
+            .is_some_and(|pending| pending.waiters.is_empty());
+        if unawaited {
+            by_crossorigin.remove(&key.crossorigin);
+            if by_crossorigin.is_empty() {
+                self.pending_images.remove(&key.url);
+            }
+        }
+        unawaited
+    }
+
     /// Whether an image request started by this Document is still waiting for
     /// its response, so a paint taken now would omit it.
     pub fn has_pending_images(&self) -> bool {
