@@ -378,6 +378,7 @@ pub struct BaseDocument {
     /// This can be invalidated by box-tree reconstruction, and is re-resolved against
     /// fresh layout at the end of every `resolve` pass.
     pub(crate) hover_hit_node_id: Option<NodeId>,
+    pub(crate) hover_override: Option<NodeId>,
     /// Whether the node which is currently hovered is a text node/span
     pub(crate) hover_node_is_text: bool,
     /// The last known pointer position in client coordinates (viewport-relative, unscrolled).
@@ -992,6 +993,7 @@ impl BaseDocument {
             hover_refresh_pending: false,
             drag_target_node_id: None,
             hover_hit_node_id: None,
+            hover_override: None,
             hover_node_is_text: false,
             last_client_pointer_position: None,
             window_focused: true,
@@ -2024,6 +2026,9 @@ impl BaseDocument {
         }
         self.pointer_captures
             .retain(|(_, target)| *target != node_id);
+        if self.hover_override == Some(node_id) {
+            self.hover_override = None;
+        }
         if self.text_selection.anchor.node_or_parent == Some(node_id)
             || self.text_selection.focus.node_or_parent == Some(node_id)
         {
@@ -4425,6 +4430,9 @@ impl BaseDocument {
     /// Returns whether the hovered node or scrollbar changed.
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
         self.last_client_pointer_position = Some(taffy::Point { x, y });
+        if let Some(target) = self.hover_override {
+            return self.set_hover_node(Some(target), false);
+        }
 
         let (hit, hovered_scrollbar) = self.hit_with_scrollbar(x, y);
         // A faded-out thumb is not interactive: pointer moves never fade
@@ -4466,6 +4474,17 @@ impl BaseDocument {
 
         self.last_client_pointer_position = Some(taffy::Point { x, y });
         self.set_hover_node(Some(target), false)
+    }
+
+    /// Make `target` the hovered node wherever the pointer is, or go back to hit testing.
+    /// An embedder that dispatches pointer events itself uses this for pointer capture.
+    ///
+    /// <https://w3c.github.io/pointerevents/#setting-pointer-capture>
+    pub fn set_hover_override(&mut self, target: Option<NodeId>) {
+        self.hover_override = target;
+        if let Some(pos) = self.last_client_pointer_position {
+            self.set_hover_to(pos.x, pos.y);
+        }
     }
 
     /// Hover the given (possibly anonymous) node, returning whether the hovered node changed
