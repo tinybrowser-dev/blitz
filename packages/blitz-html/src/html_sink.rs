@@ -32,50 +32,6 @@ fn html5ever_to_blitz_attr(attr: html5ever::Attribute) -> Attribute {
     }
 }
 
-/// Whether the parser may insert `child` into `parent`. A script or a custom
-/// element reaction can move the open elements, so the insertion could give a
-/// node two parents or make it its own ancestor
-/// (<https://html.spec.whatwg.org/multipage/parsing.html#insert-an-element-at-the-adjusted-insertion-location>).
-fn can_insert(mutr: &DocumentMutator<'_>, parent: NodeId, child: NodeId) -> bool {
-    let Some(node) = mutr.doc.get_node(child) else {
-        return false;
-    };
-    let Some(element) = node.data.downcast_element() else {
-        return true;
-    };
-    if node.parent.is_some() {
-        return false;
-    }
-    if parent == mutr.doc.root_node().id
-        && mutr.child_ids(parent).iter().any(|&id| {
-            mutr.doc
-                .get_node(id)
-                .is_some_and(|node| node.data.downcast_element().is_some())
-        })
-    {
-        return false;
-    }
-    if node.children.is_empty()
-        && element.shadow_root.is_none()
-        && element.template_contents.is_none()
-    {
-        return true;
-    }
-    // https://dom.spec.whatwg.org/#concept-tree-host-including-inclusive-ancestor
-    let mut ancestor = Some(parent);
-    while let Some(id) = ancestor {
-        if id == child {
-            return false;
-        }
-        ancestor = mutr.doc.get_node(id).and_then(|node| match &node.data {
-            NodeData::ShadowRoot { host, .. } => Some(*host),
-            NodeData::Fragment { host } => *host,
-            _ => node.parent,
-        });
-    }
-    true
-}
-
 #[derive(Copy, Clone, Default, Debug)]
 pub struct HtmlProvider;
 
@@ -279,6 +235,52 @@ impl<H: DocMutator> DocumentHtmlParser<H> {
             doc.look_up_custom_element_registry(intended_parent)
                 .inherited()
         })
+    }
+
+    /// Whether the parser may insert `child` into `parent`. A script or a custom
+    /// element reaction can move the open elements, so the insertion could give a
+    /// node two parents or make it its own ancestor
+    /// (<https://html.spec.whatwg.org/multipage/parsing.html#insert-an-element-at-the-adjusted-insertion-location>).
+    fn can_insert(&self, mutr: &DocumentMutator<'_>, parent: NodeId, child: NodeId) -> bool {
+        let Some(node) = mutr.doc.get_node(child) else {
+            return false;
+        };
+        let Some(element) = node.data.downcast_element() else {
+            return true;
+        };
+        if node.parent.is_some() {
+            return false;
+        }
+        // https://html.spec.whatwg.org/multipage/parsing.html#parsing-html-fragments — the root of a fragment goes into a document of its own; here it is a temporary child of the live one.
+        if self.fragment_registry.is_none()
+            && parent == mutr.doc.root_node().id
+            && mutr.child_ids(parent).iter().any(|&id| {
+                mutr.doc
+                    .get_node(id)
+                    .is_some_and(|node| node.data.downcast_element().is_some())
+            })
+        {
+            return false;
+        }
+        if node.children.is_empty()
+            && element.shadow_root.is_none()
+            && element.template_contents.is_none()
+        {
+            return true;
+        }
+        // https://dom.spec.whatwg.org/#concept-tree-host-including-inclusive-ancestor
+        let mut ancestor = Some(parent);
+        while let Some(id) = ancestor {
+            if id == child {
+                return false;
+            }
+            ancestor = mutr.doc.get_node(id).and_then(|node| match &node.data {
+                NodeData::ShadowRoot { host, .. } => Some(*host),
+                NodeData::Fragment { host } => *host,
+                _ => node.parent,
+            });
+        }
+        true
     }
 
     /// Whether the document already has a document element child.
@@ -555,7 +557,7 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
             let document = mutr.doc.root_node().id;
             match child {
                 NodeOrText::AppendNode(id) => {
-                    if id == document || !can_insert(mutr, *parent_id, id) {
+                    if id == document || !self.can_insert(mutr, *parent_id, id) {
                         return None;
                     }
                     mutr.append_children_parsing(*parent_id, &[id]);
@@ -596,7 +598,7 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
             match new_node {
                 NodeOrText::AppendNode(id) => {
                     let parent = mutr.parent_id(*sibling_id)?;
-                    if id == document || !can_insert(mutr, parent, id) {
+                    if id == document || !self.can_insert(mutr, parent, id) {
                         return None;
                     }
                     mutr.insert_nodes_before_parsing(*sibling_id, &[id]);

@@ -343,3 +343,11 @@ wgpu_context = { workspace = true }
 # [patch."https://github.com/linebender/parley"]
 # parley = { path = "../parley/parley" }
 # fontique = { path = "../parley/fontique" }
+
+# The parser fork names the intended parent of an element created for a token.
+# Its atoms and tendrils come with it, so stylo and the parser share one copy.
+[patch.crates-io]
+html5ever = { path = "../html5ever/html5ever" }
+markup5ever = { path = "../html5ever/markup5ever" }
+tendril = { path = "../html5ever/tendril" }
+web_atoms = { path = "../html5ever/web_atoms" }
