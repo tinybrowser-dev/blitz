@@ -323,9 +323,11 @@ impl BaseDocument {
             let keyed_base = self.scratch.keyed_children.len();
 
             for (index, &child_id) in children.iter().enumerate() {
+                let first_keyed = self.scratch.keyed_children.len();
+                let first_entry = entries.len();
+                let mut item_order = 0;
                 if owned_here(self, child_id) {
                     let is_sc_root = self.nodes[child_id].is_stacking_context_root(is_flex_or_grid);
-                    let first_entry = entries.len();
                     self.build_paint_tree_impl(
                         child_id,
                         match is_sc_root {
@@ -340,6 +342,7 @@ impl BaseDocument {
                     let child = &self.nodes[child_id];
                     let z_index = child.z_index();
                     let paint_order = node_to_paint_order(child, is_flex_or_grid);
+                    item_order = paint_order.1;
                     if is_sc_root && z_index != 0 {
                         entries.push(HoistedPaintChild::new(child_id, z_index))
                     } else if !is_layer_root && child.is_in_flow_positioned() {
@@ -368,15 +371,28 @@ impl BaseDocument {
                     }
                 }
 
+                let mut has_hoisted = false;
                 while let Some(&(anchor, hoisted_id)) = hoisted_past_parent.get(next_hoisted)
                     && anchor == index
                 {
-                    self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
+                    self.attach_hoisted_past_parent(hoisted_id, item_order, &mut entries);
                     next_hoisted += 1;
+                    has_hoisted = true;
+                }
+
+                // The boxes lifted out of this child's subtree were listed
+                // before the ones hoisted out of it: put them all in tree order.
+                if has_hoisted {
+                    let mut keyed = std::mem::take(&mut self.scratch.keyed_children);
+                    keyed[first_keyed..]
+                        .sort_by_cached_key(|&(_, id)| self.box_tree_path(child_id, id));
+                    self.scratch.keyed_children = keyed;
+                    entries[first_entry..]
+                        .sort_by_cached_key(|entry| self.box_tree_path(child_id, entry.node_id));
                 }
             }
             for &(_, hoisted_id) in &hoisted_past_parent[next_hoisted..] {
-                self.attach_hoisted_past_parent(hoisted_id, is_flex_or_grid, &mut entries);
+                self.attach_hoisted_past_parent(hoisted_id, 0, &mut entries);
             }
 
             self.scratch.keyed_children[keyed_base..].sort_by_key(|&(paint_order, _)| paint_order);
@@ -423,15 +439,38 @@ impl BaseDocument {
         }
     }
 
+    /// The child indices that lead from `ancestor_id` down to `id` in the box
+    /// tree. Comparing two paths compares the boxes in tree order.
+    fn box_tree_path(&self, ancestor_id: NodeId, id: NodeId) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut current = id;
+        while current != ancestor_id {
+            let Some(parent) = self.nodes[current].layout_parent.get() else {
+                break;
+            };
+            let siblings = self.nodes[parent].layout_children.borrow();
+            path.extend(
+                siblings
+                    .as_ref()
+                    .and_then(|siblings| siblings.iter().position(|&c| c == current)),
+            );
+            current = parent;
+        }
+        path.reverse();
+        path
+    }
+
     /// Visit an out-of-flow box hoisted to its containing block past its
     /// layout parent and place it in the paint lists: z-indexed boxes go to
     /// the enclosing stacking context like any other z-indexed positioned
     /// child, the rest join `paint_children` at the same paint level as other
-    /// positioned boxes (the caller's stable sort keeps tree order).
+    /// positioned boxes. `item_order` is the `order` of the child that contains
+    /// the box: the contents of a flex or grid item paint where the item does
+    /// (<https://drafts.csswg.org/css-flexbox-1/#painting>).
     fn attach_hoisted_past_parent(
         &mut self,
         child_id: NodeId,
-        is_flex_or_grid: bool,
+        item_order: i32,
         entries: &mut ThinVec<HoistedPaintChild>,
     ) {
         self.build_paint_tree_impl(
@@ -446,8 +485,10 @@ impl BaseDocument {
         if z_index != 0 {
             entries.push(HoistedPaintChild::new(child_id, z_index));
         } else {
-            let paint_order = node_to_paint_order(&self.nodes[child_id], is_flex_or_grid);
-            self.scratch.keyed_children.push((paint_order, child_id));
+            let (level, _) = node_to_paint_order(&self.nodes[child_id], false);
+            self.scratch
+                .keyed_children
+                .push(((level, item_order), child_id));
         }
     }
 }
