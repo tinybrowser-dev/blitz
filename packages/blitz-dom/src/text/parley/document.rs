@@ -2,12 +2,12 @@ use std::sync::{Arc, Mutex};
 
 use super::stylo_to_parley;
 use app_units::Au;
-use parley::{FontContext, FontVariation};
 use parley::fontique::{Query, QueryFont, QueryStatus};
+use parley::{FontContext, FontVariation};
 use skrifa::MetadataProvider as _;
+use skrifa::charmap::Charmap;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::metrics::{GlyphMetrics, Metrics};
-use skrifa::charmap::Charmap;
 use style::properties::style_structs::Font as FontStyles;
 use style::{
     device::servo::FontMetricsProvider,
@@ -85,8 +85,7 @@ fn location_of(
 fn find_font_for(query: &mut Query, ch: char) -> Option<QueryFont> {
     let mut font = None;
     query.matches_with(|q_font: &QueryFont| {
-            let Ok(font_ref) = skrifa::FontRef::from_index(q_font.blob.as_ref(), q_font.index)
-        else {
+        let Ok(font_ref) = skrifa::FontRef::from_index(q_font.blob.as_ref(), q_font.index) else {
             return QueryStatus::Continue;
         };
 
@@ -144,7 +143,7 @@ impl FontMetricsProvider for BlitzFontMetricsProvider {
         font_size: CSSPixelLength,
         _flags: QueryFontMetricsFlags,
     ) -> FontMetrics {
-                // Lock font_ctx. Explicit reborrow required for borrow checker.
+        // Lock font_ctx. Explicit reborrow required for borrow checker.
         let mut font_ctx = self.font_ctx.lock().unwrap();
         let font_ctx = &mut *font_ctx;
 

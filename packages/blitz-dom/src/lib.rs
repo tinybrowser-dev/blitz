@@ -127,8 +127,8 @@ pub use node::{
     Attribute, CustomElementRegistry, CustomElementState, Dirtiness, DocumentData, ElementData,
     FormControlState, Node, NodeData, ShadowRootInit, TextNodeData,
 };
-pub use placeholder::PlaceholderText;
 pub use parley::FontContext;
+pub use placeholder::PlaceholderText;
 pub use scrolling::{
     PendingScrollEvent, ScrollBehavior, ScrollEventKind, ScrollEventTarget,
     ScrollIntoViewContainer, ScrollLogicalPosition,
