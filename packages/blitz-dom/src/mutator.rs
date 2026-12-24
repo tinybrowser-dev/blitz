@@ -1042,16 +1042,11 @@ impl DocumentMutator<'_> {
     /// the default value
     /// (<https://html.spec.whatwg.org/multipage/input.html#concept-fe-value>).
     pub fn set_value(&mut self, node_id: NodeId, value: String, dirtiness: Dirtiness) {
-        self.doc
-            .snapshot_node_and(node_id, ElementState::PLACEHOLDER_SHOWN, |node| {
-                if let Some(element) = node.element_data_mut() {
-                    element.store_value(value.clone(), dirtiness);
-                }
-            });
         // Once layout builds an editor it is the live value, so the text must
         // follow the dirty value or the selection APIs and `:placeholder-shown`
         // disagree with `value`
         // (<https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#set-the-selection-range>).
+        // It is updated first: the placeholder bit reads it.
         let node = &mut self.doc.nodes[node_id];
         if let Some(element) = node.element_data_mut()
             && let Some(input_data) = element.text_input_data_mut()
@@ -1062,6 +1057,13 @@ impl DocumentMutator<'_> {
                 &value,
             );
         }
+        self.doc
+            .snapshot_node_and(node_id, ElementState::PLACEHOLDER_SHOWN, |node| {
+                if let Some(element) = node.element_data_mut() {
+                    element.store_value(value.clone(), dirtiness);
+                }
+            });
+        self.doc.nodes[node_id].mark_ancestors_dirty();
     }
 
     /// Sets whether an element is defined, which an upgraded custom element is
