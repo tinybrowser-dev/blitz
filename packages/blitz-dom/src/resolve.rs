@@ -41,10 +41,13 @@ impl BaseDocument {
     /// [`time_origin`](Self::time_origin)), then restyle and relayout the tree with
     /// animations (including smooth scrolls and flings) sampled at `now`.
     ///
-    /// Embedders should call this once per frame, before painting it.
+    /// Embedders should call this once per frame, before painting it. The hover state is
+    /// then resolved again from the resting pointer; a change it causes is laid out by
+    /// the next resolve.
     pub fn resolve_frame(&mut self, now: Timestamp) {
         self.set_frame_time(now);
         self.resolve_at_frame_time();
+        self.refresh_hover();
     }
 
     /// Resolve the document's first frame, at its [`time_origin`](Self::time_origin).
@@ -63,6 +66,9 @@ impl BaseDocument {
     /// time of the current frame (as set by [`set_frame_time`](Self::set_frame_time)), so that
     /// style and layout queries made between frames see the same animation state as the
     /// frame's paint.
+    ///
+    /// This never changes the hover state, so a query cannot see it flip. Embedders that
+    /// resolve frames with it call [`refresh_hover`](Self::refresh_hover) once per frame.
     pub fn resolve_at_frame_time(&mut self) {
         let current_time_for_animations = self.animation_time();
         if self.root_node().first_element_child().is_none() {
@@ -198,14 +204,9 @@ impl BaseDocument {
         self.clear_damage_and_dirty_flags(doc_node_id);
         timer.record_time("c_damage");
 
-        // Re-resolve the hover node from the pointer position against the fresh
-        // layout. This must run *after* the damage/dirty flags are cleared
-        // above, so that the restyle hint and ancestor `dirty_descendants`
-        // flags set by any resulting hover change survive into the next resolve
-        // pass (the clearing loop would otherwise wipe them). Any resulting
-        // restyle is picked up on the next resolve pass; a redraw is requested
-        // if the hovered node actually changes.
-        self.refresh_hover();
+        // The layout changed, so what is under a resting pointer may have too. The
+        // embedder picks this up with `refresh_hover`.
+        self.hover_refresh_pending = true;
 
         let mut subdoc_is_animating = false;
         for &node_id in &self.sub_document_nodes {

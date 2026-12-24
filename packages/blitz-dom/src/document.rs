@@ -369,6 +369,8 @@ pub struct BaseDocument {
     /// The elements that were given the hover state, outermost first. The tree can
     /// change under them, so this is what gets cleared, not a recomputed chain.
     pub(crate) hover_chain: Vec<NodeId>,
+    /// Whether a layout was resolved since the hover state was last resolved.
+    pub(crate) hover_refresh_pending: bool,
     /// The node an ongoing drag is over (if any). In a parent document this is the
     /// sub-document's node while the drag is over a sub-document.
     pub(crate) drag_target_node_id: Option<NodeId>,
@@ -987,6 +989,7 @@ impl BaseDocument {
 
             hover_node_id: None,
             hover_chain: Vec::new(),
+            hover_refresh_pending: false,
             drag_target_node_id: None,
             hover_hit_node_id: None,
             hover_node_is_text: false,
@@ -4522,12 +4525,19 @@ impl BaseDocument {
         true
     }
 
+    /// Whether [`Self::refresh_hover`] has a new layout to look at. Always false while
+    /// the pointer is not over the document.
+    pub fn hover_refresh_pending(&self) -> bool {
+        self.hover_refresh_pending && self.last_client_pointer_position.is_some()
+    }
+
     /// Re-resolve hover state against the current layout using the last known
     /// pointer position.
     ///
     /// TODO: synthesizing pointerenter/pointerleave DOM events for
     /// hover changes caused by layout shifts.
     pub fn refresh_hover(&mut self) -> bool {
+        self.hover_refresh_pending = false;
         let Some(pos) = self.last_client_pointer_position else {
             return false;
         };
