@@ -33,6 +33,7 @@ use super::svg::SvgImageData;
 use super::{Attribute, Attributes};
 use crate::layout::table::TableContext;
 use crate::node::{TextBrush, TextInputData, TextLayout};
+use crate::shadow_host::is_valid_custom_element_name;
 use crate::{Document, ExpandedName, nsname};
 
 #[cfg(feature = "custom-widget")]
@@ -119,6 +120,10 @@ pub struct ElementData {
     /// set, for a custom element that uses either
     /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#the-elementinternals-interface>).
     pub custom_element: Option<Box<CustomElementState>>,
+
+    /// The registry the element's custom element definition is looked up in
+    /// (<https://dom.spec.whatwg.org/#element-custom-element-registry>).
+    pub custom_element_registry: CustomElementRegistry,
     // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
     // pub mathml_annotation_xml_integration_point: bool,
 
@@ -168,6 +173,16 @@ pub struct ElementData {
     pub table_root: Option<Arc<TableContext>>,
 }
 
+/// `DEFINED` for a new element, unless it waits for a custom element definition
+/// (<https://dom.spec.whatwg.org/#concept-element-defined>).
+fn initially_defined(name: &QualName, is: bool) -> ElementState {
+    if name.ns == ns!(html) && (is || is_valid_custom_element_name(&name.local)) {
+        ElementState::empty()
+    } else {
+        ElementState::DEFINED
+    }
+}
+
 /// What a write to a form-control slot does to the spec's dirty flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dirtiness {
@@ -200,6 +215,38 @@ pub struct FormControlState {
     selectedness: bool,
     dirty_selectedness: bool,
     indeterminate: bool,
+}
+
+/// The custom element registry of an element, a shadow root, or a document
+/// (<https://dom.spec.whatwg.org/#element-custom-element-registry>).
+///
+/// It is relative to the node document, so a node keeps the right registry
+/// without being visited when the document changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CustomElementRegistry {
+    /// The global registry of the node document. That is null for a document
+    /// without a browsing context.
+    #[default]
+    Global,
+    /// Null, until adoption or cloning gives the node a registry.
+    Null,
+    /// Null, with "keep custom element registry null" set
+    /// (<https://dom.spec.whatwg.org/#element-keep-custom-element-registry-null>).
+    KeptNull,
+    /// A registry made by `new CustomElementRegistry()`, by the number its owner
+    /// gave it.
+    Scoped(u32),
+}
+
+impl CustomElementRegistry {
+    /// The registry a child created by the parser inherits from this one
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#attr-customelementregistry>).
+    pub fn inherited(self) -> Self {
+        match self {
+            Self::KeptNull => Self::Null,
+            other => other,
+        }
+    }
 }
 
 /// The state a custom element gets from its definition and its
@@ -497,13 +544,20 @@ impl Clone for ElementData {
             // A clone is a new custom element, which its definition upgrades on
             // its own (<https://dom.spec.whatwg.org/#concept-node-clone>).
             custom_element: None,
+            // A clone in the same document keeps its registry
+            // (<https://dom.spec.whatwg.org/#clone-a-single-node>).
+            custom_element_registry: self.custom_element_registry,
 
             // Runtime state: reset to defaults.
             presentational_hints: OnceLock::new(),
             stylo_element_data: Default::default(),
             selector_flags: AtomicSelectorFlags::default(),
             guard: self.guard.clone(),
-            element_state: self.element_state,
+            element_state: self.element_state - ElementState::DEFINED
+                | initially_defined(
+                    &self.name,
+                    !self.element_state.contains(ElementState::DEFINED),
+                ),
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             dirty_descendants: AtomicBool::new(true),
@@ -604,6 +658,10 @@ impl ElementData {
             .map(|attr| parse_classes(&attr.value))
             .unwrap_or_default();
 
+        let is = attrs
+            .iter()
+            .any(|attr| attr.name.ns == ns!() && attr.name.local.as_str() == "is");
+        let defined = initially_defined(&name, is);
         let mut data = ElementData {
             name,
             id: id_attr_atom,
@@ -620,6 +678,7 @@ impl ElementData {
             shadow_root: None,
             form_state: FormControlState::default(),
             custom_element: None,
+            custom_element_registry: CustomElementRegistry::Global,
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
             content_images: ThinVec::new(),
@@ -627,7 +686,7 @@ impl ElementData {
             stylo_element_data: Default::default(),
             selector_flags: AtomicSelectorFlags::default(),
             guard: None,
-            element_state: ElementState::empty(),
+            element_state: defined,
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             dirty_descendants: AtomicBool::new(true),

@@ -23,9 +23,10 @@ pub use custom_widget::{
 };
 pub(crate) use element::parse_classes;
 pub use element::{
-    CanvasData, CustomElementState, Dirtiness, DocumentData, ElementData, FormControlState,
-    ImageData, ImageResourceData, LayoutData, ListItemLayout, ListItemLayoutPosition, Marker,
-    RasterImageData, SpecialElementData, SpecialElementType, Status,
+    CanvasData, CustomElementRegistry, CustomElementState, Dirtiness, DocumentData, ElementData,
+    FormControlState, ImageData, ImageResourceData, LayoutData, ListItemLayout,
+    ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData, SpecialElementType,
+    Status,
 };
 pub use node::*;
 pub use parley_web::Affinity;

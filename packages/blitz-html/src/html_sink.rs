@@ -12,7 +12,10 @@ use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
 
 use blitz_dom::node::Attribute;
-use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, ShadowRootInit, local_name, ns};
+use blitz_dom::{
+    CustomElementRegistry, DocumentMutator, HtmlParserProvider, NodeId, ShadowRootInit,
+    is_valid_custom_element_name, local_name, ns,
+};
 use html5ever::{
     QualName,
     tendril::{StrTendril, TendrilSink},
@@ -68,6 +71,19 @@ pub trait DocMutator {
 
     // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
     fn on_node_inserted(&self, _node: NodeId) {}
+
+    /// Run the constructor of the custom element a token creates and give it the
+    /// token's attributes
+    /// (<https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token>).
+    /// Without a definition the parser creates the element itself.
+    fn construct_custom_element(
+        &self,
+        _name: &QualName,
+        _attrs: &[Attribute],
+        _registry: CustomElementRegistry,
+    ) -> Option<NodeId> {
+        None
+    }
 
     /// The tree builder gave `node` a parent
     /// (<https://dom.spec.whatwg.org/#queue-a-tree-mutation-record>).
@@ -126,11 +142,18 @@ pub struct DocumentHtmlParser<H: DocMutator> {
     /// The document's quirks mode.
     pub quirks_mode: Cell<QuirksMode>,
     pub is_xml: bool,
+
+    /// The registry the root of a parsed fragment gets
+    /// (<https://html.spec.whatwg.org/multipage/parsing.html#parsing-html-fragments>).
+    /// A document parser uses the document's own.
+    fragment_registry: Option<CustomElementRegistry>,
 }
 
 impl<'m, 'doc> DocumentHtmlParser<BorrowedMutator<'m, 'doc>> {
     #[track_caller]
-    pub fn new(mutr: &'m mut DocumentMutator<'doc>) -> DocumentHtmlParser<BorrowedMutator<'m, 'doc>> {
+    pub fn new(
+        mutr: &'m mut DocumentMutator<'doc>,
+    ) -> DocumentHtmlParser<BorrowedMutator<'m, 'doc>> {
         DocumentHtmlParser::from_handle(BorrowedMutator::new(mutr))
     }
 }
@@ -172,7 +195,46 @@ impl<H: DocMutator> DocumentHtmlParser<H> {
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
+            fragment_registry: None,
         }
+    }
+
+    /// The parent the tree builder is about to insert an element into
+    /// (<https://html.spec.whatwg.org/multipage/parsing.html#appropriate-place-for-inserting-a-node>).
+    fn intended_parent(&self, (node, fallback): (&NodeId, Option<&NodeId>)) -> NodeId {
+        match fallback {
+            None => *node,
+            Some(fallback) => self
+                .document_mutator
+                .with_document(|doc| doc.get_node(*node).and_then(|node| node.parent))
+                .unwrap_or(*fallback),
+        }
+    }
+
+    /// The registry an element created for a token gets
+    /// (<https://html.spec.whatwg.org/multipage/parsing.html#create-an-element-for-the-token>).
+    fn registry_for_token(
+        &self,
+        name: &QualName,
+        attrs: &[html5ever::Attribute],
+        intended_parent: NodeId,
+    ) -> CustomElementRegistry {
+        let keeps_null = name.ns == ns!(html)
+            && attrs.iter().any(|attr| {
+                attr.name.ns == ns!() && attr.name.local.as_str() == "customelementregistry"
+            });
+        if keeps_null {
+            return CustomElementRegistry::KeptNull;
+        }
+        self.document_mutator.with_document(|doc| {
+            if let Some(registry) = self.fragment_registry
+                && intended_parent == doc.root_node().id
+            {
+                return registry.inherited();
+            }
+            doc.look_up_custom_element_registry(intended_parent)
+                .inherited()
+        })
     }
 
     /// Whether the document already has a document element child.
@@ -276,7 +338,9 @@ impl DocumentHtmlParser<BorrowedMutator<'_, '_>> {
     ) {
         let quirks_mode = parser_quirks(mutr.doc.quirks_mode());
         let scripting_enabled = mutr.doc.scripting_enabled();
-        let sink = DocumentHtmlParser::new(mutr);
+        let registry = mutr.doc.look_up_custom_element_registry(element_id);
+        let mut sink = DocumentHtmlParser::new(mutr);
+        sink.fragment_registry = Some(registry);
 
         let opts = ParseOpts {
             tokenizer: TokenizerOpts::default(),
@@ -289,10 +353,16 @@ impl DocumentHtmlParser<BorrowedMutator<'_, '_>> {
                 quirks_mode,
             },
         };
-        html5ever::driver::parse_fragment_for_element(sink, opts, element_id, scripting_enabled, None)
-            .from_utf8()
-            .read_from(&mut html.as_bytes())
-            .unwrap();
+        html5ever::driver::parse_fragment_for_element(
+            sink,
+            opts,
+            element_id,
+            scripting_enabled,
+            None,
+        )
+        .from_utf8()
+        .read_from(&mut html.as_bytes())
+        .unwrap();
 
         // html5ever creates a new fragment root node under the document node and parses the nodes into that fragment root.
         // So here we move the children of the fragment root to element_id and then drop the fragment root.
@@ -378,6 +448,37 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
         let element = self
             .document_mutator
             .with_mutator(|mutr| mutr.create_element(name, attrs));
+        // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
+        self.document_mutator.on_node_inserted(element);
+        element
+    }
+
+    fn create_element_for_token(
+        &self,
+        name: QualName,
+        attrs: Vec<html5ever::Attribute>,
+        _flags: ElementFlags,
+        intended_parent: (&Self::Handle, Option<&Self::Handle>),
+    ) -> Self::Handle {
+        let registry =
+            self.registry_for_token(&name, &attrs, self.intended_parent(intended_parent));
+        let attrs: Vec<_> = attrs.into_iter().map(html5ever_to_blitz_attr).collect();
+        let constructed = if self.fragment_registry.is_none()
+            && name.ns == ns!(html)
+            && is_valid_custom_element_name(&name.local)
+        {
+            self.document_mutator
+                .construct_custom_element(&name, &attrs, registry)
+        } else {
+            None
+        };
+        let element = constructed.unwrap_or_else(|| {
+            self.document_mutator.with_mutator(|mutr| {
+                let element = mutr.create_element(name, attrs);
+                mutr.set_custom_element_registry(element, registry);
+                element
+            })
+        });
         // https://html.spec.whatwg.org/multipage/parsing.html#creating-and-inserting-nodes
         self.document_mutator.on_node_inserted(element);
         element
@@ -575,6 +676,18 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
                 .find(|attr| attr.name.local.as_str() == name)
                 .map(|attr| &*attr.value)
         };
+        let custom_element_registry = if value("shadowrootcustomelementregistry").is_some() {
+            CustomElementRegistry::KeptNull
+        } else {
+            self.document_mutator.with_document(|doc| {
+                // https://html.spec.whatwg.org/multipage/scripting.html#template-contents — the contents belong to an inert document, whose registry is null.
+                if doc.is_in_template_contents(*host) {
+                    CustomElementRegistry::Null
+                } else {
+                    doc.custom_element_registry()
+                }
+            })
+        };
         let init = ShadowRootInit {
             closed: value("shadowrootmode").is_some_and(|mode| mode.eq_ignore_ascii_case("closed")),
             delegates_focus: value("shadowrootdelegatesfocus").is_some(),
@@ -583,6 +696,7 @@ impl<H: DocMutator> TreeSink for DocumentHtmlParser<H> {
             manual_slot_assignment: value("shadowrootslotassignment")
                 .is_some_and(|mode| mode.eq_ignore_ascii_case("manual")),
             declarative: true,
+            custom_element_registry,
         };
         self.document_mutator
             .with_mutator(|mutr| mutr.attach_declarative_shadow_root(*host, *template, init))

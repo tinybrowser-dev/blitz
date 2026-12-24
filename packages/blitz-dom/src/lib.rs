@@ -123,8 +123,8 @@ pub use markup5ever::{
 pub use media::{ParsedMediaQuery, parse_media_query};
 pub use mutator::DocumentMutator;
 pub use node::{
-    Attribute, CustomElementState, Dirtiness, DocumentData, ElementData, FormControlState, Node,
-    NodeData, ShadowRootInit, TextNodeData,
+    Attribute, CustomElementRegistry, CustomElementState, Dirtiness, DocumentData, ElementData,
+    FormControlState, Node, NodeData, ShadowRootInit, TextNodeData,
 };
 pub use parley::FontContext;
 pub use scrolling::{
@@ -132,7 +132,7 @@ pub use scrolling::{
     ScrollIntoViewContainer, ScrollLogicalPosition,
 };
 pub use selectors::matching::QuirksMode as StyleQuirksMode;
-pub use shadow_host::is_valid_shadow_host;
+pub use shadow_host::{is_valid_custom_element_name, is_valid_shadow_host};
 pub use stylo::UserAgentStylesheet;
 pub use tree::NodeTree;
 

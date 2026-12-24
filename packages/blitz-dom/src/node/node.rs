@@ -1,4 +1,4 @@
-use super::SpecialElementData;
+use super::{CustomElementRegistry, SpecialElementData};
 use crate::Document;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
@@ -1226,6 +1226,8 @@ pub struct ShadowRootInit {
     /// The parser attached the root from a `<template shadowrootmode>`, so
     /// `attachShadow` may still claim it.
     pub declarative: bool,
+    /// (<https://dom.spec.whatwg.org/#shadowroot-custom-element-registry>)
+    pub custom_element_registry: CustomElementRegistry,
 }
 
 impl NodeData {

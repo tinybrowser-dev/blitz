@@ -8,7 +8,10 @@ use crate::net::{
     Resource, ResourceHandler, ResourceLoadResponse, StylesheetHandler, StylesheetLoader,
 };
 use crate::node::scrollbar::ScrollbarFade;
-use crate::node::{ImageData, NodeFlags, RasterImageData, SpecialElementData, Status, TextBrush};
+use crate::node::{
+    CustomElementRegistry, ImageData, NodeFlags, RasterImageData, SpecialElementData, Status,
+    TextBrush,
+};
 use crate::scrolling::{ScrollAnimations, ScrollTarget};
 use crate::selection::TextSelection;
 use crate::stylo::{BlitzNode, UserAgentStylesheet, init_stylo_prefs};
@@ -302,6 +305,9 @@ pub struct BaseDocument {
     pub(crate) scripting_enabled: bool,
     /// Whether the HTML parser may attach declarative shadow roots.
     pub(crate) allow_declarative_shadow_roots: bool,
+
+    /// (<https://dom.spec.whatwg.org/#document-custom-element-registry>)
+    pub(crate) custom_element_registry: CustomElementRegistry,
     /// Changes to the stylist [`Device`] that have been requested since the
     /// last [`resolve`](Self::resolve_frame), to be applied (coalesced into a single
     /// device rebuild) at the start of the next resolve.
@@ -946,6 +952,7 @@ impl BaseDocument {
             media_type,
             scripting_enabled: config.scripting_enabled,
             allow_declarative_shadow_roots: config.allow_declarative_shadow_roots,
+            custom_element_registry: CustomElementRegistry::Global,
             pending_device_changes: DeviceChanges::empty(),
             flags: DocumentFlags::empty(),
             style_threading: config.style_threading,
@@ -1566,6 +1573,47 @@ impl BaseDocument {
     /// (<https://dom.spec.whatwg.org/#document-allow-declarative-shadow-roots>)
     pub fn allow_declarative_shadow_roots(&self) -> bool {
         self.allow_declarative_shadow_roots
+    }
+
+    /// Whether `node_id` is a shadow-including descendant of the contents of a
+    /// `<template>`
+    /// (<https://html.spec.whatwg.org/multipage/scripting.html#template-contents>).
+    pub fn is_in_template_contents(&self, node_id: NodeId) -> bool {
+        let mut current = self.get_node(node_id);
+        while let Some(node) = current {
+            let next = match &node.data {
+                NodeData::Fragment { host } => return host.is_some(),
+                NodeData::ShadowRoot { host, .. } => Some(*host),
+                _ => node.parent,
+            };
+            current = next.and_then(|id| self.get_node(id));
+        }
+        false
+    }
+
+    /// The document's own custom element registry
+    /// (<https://dom.spec.whatwg.org/#document-custom-element-registry>).
+    pub fn custom_element_registry(&self) -> CustomElementRegistry {
+        self.custom_element_registry
+    }
+
+    /// Give the document a custom element registry
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#dom-customelementregistry-initialize>).
+    pub fn set_custom_element_registry(&mut self, registry: CustomElementRegistry) {
+        self.custom_element_registry = registry;
+    }
+
+    /// Look up a custom element registry
+    /// (<https://html.spec.whatwg.org/multipage/custom-elements.html#look-up-a-custom-element-registry>).
+    pub fn look_up_custom_element_registry(&self, node_id: NodeId) -> CustomElementRegistry {
+        match self.get_node(node_id).map(|node| &node.data) {
+            Some(NodeData::Element(element) | NodeData::AnonymousBlock(element)) => {
+                element.custom_element_registry
+            }
+            Some(NodeData::ShadowRoot { init, .. }) => init.custom_element_registry,
+            Some(NodeData::Document(_)) => self.custom_element_registry,
+            _ => CustomElementRegistry::Null,
+        }
     }
 
     /// Applies a parser quirks mode unless the caller locked one in

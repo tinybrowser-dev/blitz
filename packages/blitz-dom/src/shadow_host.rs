@@ -27,56 +27,26 @@ pub fn is_valid_shadow_host(name: &QualName) -> bool {
             | "p"
             | "section"
             | "span"
-    ) || valid_custom_element_name(local)
+    ) || is_valid_custom_element_name(local)
 }
 
-// https://html.spec.whatwg.org/multipage/custom-elements.html#prod-pcenchar
-fn is_pcen_char(ch: char) -> bool {
-    matches!(ch, '-' | '.' | '0'..='9' | '_' | 'a'..='z' | '\u{00B7}')
-        || ('\u{00C0}'..='\u{00D6}').contains(&ch)
-        || ('\u{00D8}'..='\u{00F6}').contains(&ch)
-        || ('\u{00F8}'..='\u{037D}').contains(&ch)
-        || ('\u{037F}'..='\u{1FFF}').contains(&ch)
-        || ('\u{200C}'..='\u{200D}').contains(&ch)
-        || ('\u{203F}'..='\u{2040}').contains(&ch)
-        || ('\u{2070}'..='\u{218F}').contains(&ch)
-        || ('\u{2C00}'..='\u{2FEF}').contains(&ch)
-        || ('\u{3001}'..='\u{D7FF}').contains(&ch)
-        || ('\u{F900}'..='\u{FDCF}').contains(&ch)
-        || ('\u{FDF0}'..='\u{FFFD}').contains(&ch)
-        || ('\u{10000}'..='\u{EFFFF}').contains(&ch)
-}
-
-fn valid_custom_element_name(local: &str) -> bool {
-    const FORBIDDEN: &[&str] = &[
-        "annotation-xml",
-        "color-profile",
-        "font-face",
-        "font-face-src",
-        "font-face-uri",
-        "font-face-format",
-        "font-face-name",
-        "missing-glyph",
-    ];
-    if FORBIDDEN.contains(&local) {
-        return false;
-    }
-    // https://html.spec.whatwg.org/multipage/custom-elements.html#valid-custom-element-name
-    let mut chars = local.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() {
-        return false;
-    }
-    let mut hyphen = false;
-    for ch in chars {
-        if ch == '-' {
-            hyphen = true;
-        }
-        if !is_pcen_char(ch) {
-            return false;
-        }
-    }
-    hyphen
+/// Whether `local` can name a custom element
+/// (<https://html.spec.whatwg.org/multipage/custom-elements.html#valid-custom-element-name>).
+pub fn is_valid_custom_element_name(local: &str) -> bool {
+    local.contains('-')
+        && local.starts_with(|first: char| first.is_ascii_lowercase())
+        && !local.contains(|ch: char| {
+            ch.is_ascii_uppercase() || ch.is_ascii_whitespace() || matches!(ch, '\0' | '/' | '>')
+        })
+        && !matches!(
+            local,
+            "annotation-xml"
+                | "color-profile"
+                | "font-face"
+                | "font-face-src"
+                | "font-face-uri"
+                | "font-face-format"
+                | "font-face-name"
+                | "missing-glyph"
+        )
 }

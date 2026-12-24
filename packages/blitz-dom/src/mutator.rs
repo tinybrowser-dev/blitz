@@ -12,7 +12,9 @@ use std::range::Range;
 use crate::document::{ImageKey, ImageOutcome, ImageRequestState, ImageRequestStatus};
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
-use crate::node::{CanvasData, Dirtiness, NodeFlags, ShadowRootInit, SpecialElementData};
+use crate::node::{
+    CanvasData, CustomElementRegistry, Dirtiness, NodeFlags, ShadowRootInit, SpecialElementData,
+};
 use crate::shadow_host::is_valid_shadow_host;
 use crate::stylo::DeviceChanges;
 use crate::util::ImageType;
@@ -350,6 +352,20 @@ impl DocumentMutator<'_> {
         }
 
         id
+    }
+
+    /// Set the custom element registry of an element or a shadow root
+    /// (<https://dom.spec.whatwg.org/#element-custom-element-registry>).
+    pub fn set_custom_element_registry(
+        &mut self,
+        node_id: NodeId,
+        registry: CustomElementRegistry,
+    ) {
+        match self.doc.nodes.get_mut(node_id).map(|node| &mut node.data) {
+            Some(NodeData::Element(element)) => element.custom_element_registry = registry,
+            Some(NodeData::ShadowRoot { init, .. }) => init.custom_element_registry = registry,
+            _ => {}
+        }
     }
 
     pub fn deep_clone_node(&mut self, node_id: NodeId) -> NodeId {
@@ -1037,6 +1053,18 @@ impl DocumentMutator<'_> {
                 &value,
             );
         }
+    }
+
+    /// Sets whether an element is defined, which an upgraded custom element is
+    /// and one that waits for its definition is not
+    /// (<https://dom.spec.whatwg.org/#concept-element-defined>).
+    pub fn set_defined(&mut self, node_id: NodeId, defined: bool) {
+        self.doc
+            .snapshot_node_and(node_id, ElementState::DEFINED, |node| {
+                if let Some(element) = node.element_data_mut() {
+                    element.element_state.set(ElementState::DEFINED, defined);
+                }
+            });
     }
 
     /// Makes the element a form-associated custom element, so it can be
