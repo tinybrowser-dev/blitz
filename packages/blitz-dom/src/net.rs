@@ -909,6 +909,33 @@ mod tests {
         }
     }
 
+    /// Only a changed value is an appropriate time to fetch the sheet again
+    /// (<https://html.spec.whatwg.org/multipage/links.html#link-type-stylesheet>).
+    #[test]
+    fn a_link_refetches_only_when_its_attribute_changes() {
+        use crate::{BaseDocument, DocumentConfig, QualName, qual_name};
+
+        let net = Arc::new(CountingNetProvider::default());
+        let mut doc = BaseDocument::new(DocumentConfig {
+            base_url: Some("https://example.com/".into()),
+            net_provider: Some(net.clone()),
+            ..Default::default()
+        });
+        let root = doc.root_node().id;
+        let mut mutator = doc.mutate();
+        let link = mutator.create_element(qual_name!("link", html), vec![]);
+        mutator.append_children(root, &[link]);
+        mutator.set_attribute(link, qual_name!("rel"), "stylesheet");
+        let mut fetches = |name: QualName, value: &str| {
+            mutator.set_attribute(link, name, value);
+            net.0.load(Ao::SeqCst)
+        };
+        assert_eq!(fetches(qual_name!("href"), "a.css"), 1);
+        assert_eq!(fetches(qual_name!("href"), "a.css"), 1);
+        assert_eq!(fetches(qual_name!("rel"), "stylesheet"), 1);
+        assert_eq!(fetches(qual_name!("href"), "b.css"), 2);
+    }
+
     #[test]
     fn import_with_unparsable_url_is_refused() {
         // `http://[::1` does not parse, so the rule has no resolved URL.

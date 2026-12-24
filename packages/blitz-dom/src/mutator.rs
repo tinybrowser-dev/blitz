@@ -611,6 +611,10 @@ impl DocumentMutator<'_> {
                 .attribute_changed(&name.local, old_value, Some(value));
         }
 
+        let value_changed = element
+            .attrs
+            .get(&name)
+            .is_none_or(|existing| existing.value != value);
         element.attrs.set(name.clone(), value);
         if matches!(name.expanded(), nsname!("required") | nsname!("type")) {
             element.flush_required_state();
@@ -822,7 +826,12 @@ impl DocumentMutator<'_> {
             || (tag, attr) == tag_and_attr!("link", "rel")
             || (tag, attr) == tag_and_attr!("link", "crossorigin")
         {
-            self.load_linked_stylesheet(node_id);
+            // Setting the value the attribute already has changes nothing, so
+            // it is not an appropriate time to fetch the sheet again
+            // (<https://html.spec.whatwg.org/multipage/links.html#link-type-stylesheet>).
+            if value_changed {
+                self.load_linked_stylesheet(node_id);
+            }
         } else if (tag, attr) == tag_and_attr!("iframe", "src")
             || (tag, attr) == tag_and_attr!("iframe", "srcdoc")
         {
