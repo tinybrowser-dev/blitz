@@ -746,14 +746,17 @@ pub struct ImageSettlement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageOutcome {
     /// The node's current request became this key and is waiting for pixels.
-    Started,
+    /// A `loading="lazy"` image does not delay the load event, not even once
+    /// it is near the viewport
+    /// (<https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data>).
+    Started { delays_load_event: bool },
     /// The request finished and the node holds its decoded image.
     Loaded,
     /// The request finished without usable pixels.
     Failed,
-    /// The request was aborted because the element has no source left. The
-    /// node is broken and complete, and no event fires: the element has
-    /// neither a `src` nor a source set
+    /// The request was aborted and no event fires for it: the element has
+    /// neither a `src` nor a source set left, or its new request is lazy and
+    /// has not started
     /// (<https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data>).
     Aborted,
 }
@@ -7103,7 +7106,7 @@ mod lazy_loading_tests {
 
         impl crate::ImageSettleObserver for StartedLog {
             fn settled(&self, settlement: crate::ImageSettlement) {
-                if matches!(settlement.outcome, crate::ImageOutcome::Started) {
+                if matches!(settlement.outcome, crate::ImageOutcome::Started { .. }) {
                     self.0.lock().unwrap().push(settlement.node);
                 }
             }

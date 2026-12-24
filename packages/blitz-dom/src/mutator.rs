@@ -2637,6 +2637,13 @@ impl<'doc> DocumentMutator<'doc> {
             .map(|index| resolved[index].0.clone());
         let crossorigin = node.cors_setting();
         let referrer_policy = node.referrer_policy();
+        let lazy = node
+            .attr(local_name!("loading"))
+            .is_some_and(|value| value.eq_ignore_ascii_case("lazy"));
+        // Decided when the update starts: an image that was lazy then does not
+        // delay the load event when its deferred request starts
+        // (<https://html.spec.whatwg.org/multipage/images.html#updating-the-image-data>).
+        let delays_load_event = !lazy && mutation != ImageMutation::LazyTrigger;
         // A source that names no absolute URL starts no request, so its key is
         // absent: the element is already broken and settles without pixels.
         let key = src
@@ -2758,7 +2765,7 @@ impl<'doc> DocumentMutator<'doc> {
                 // settles with it and takes part in the load event like the
                 // element that started the request.
                 self.doc
-                    .notify_image_settled(target_id, ImageOutcome::Started);
+                    .notify_image_settled(target_id, ImageOutcome::Started { delays_load_event });
                 return;
             }
         }
@@ -2769,15 +2776,19 @@ impl<'doc> DocumentMutator<'doc> {
         // above and is not deferred
         // (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
         if mutation != ImageMutation::LazyTrigger
-            && self.doc.nodes.get(target_id).is_some_and(|node| {
-                node.flags.is_in_document()
-                    && node
-                        .attr(local_name!("loading"))
-                        .is_some_and(|value| value.eq_ignore_ascii_case("lazy"))
-            })
+            && lazy
+            && self
+                .doc
+                .nodes
+                .get(target_id)
+                .is_some_and(|node| node.flags.is_in_document())
         {
             if let Some(request) = self.doc.image_requests.get_mut(&target_id) {
                 request.deferred = true;
+            }
+            if previous.is_some() {
+                self.doc
+                    .notify_image_settled(target_id, ImageOutcome::Aborted);
             }
             return;
         }
@@ -2812,7 +2823,7 @@ impl<'doc> DocumentMutator<'doc> {
         // document's load event open
         // (<https://html.spec.whatwg.org/multipage/images.html#lazy-loading>).
         self.doc
-            .notify_image_settled(target_id, ImageOutcome::Started);
+            .notify_image_settled(target_id, ImageOutcome::Started { delays_load_event });
 
         let mut request = self
             .doc
