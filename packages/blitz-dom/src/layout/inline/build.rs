@@ -305,6 +305,18 @@ fn has_text(nodes: &crate::NodeTree, node: &crate::Node) -> bool {
 }
 
 // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+pub(crate) fn is_drop_down_box(element: &crate::node::ElementData) -> bool {
+    // https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-size
+    let display_size = element
+        .attr(local_name!("size"))
+        .and_then(|size| size.trim().parse::<u32>().ok())
+        .unwrap_or(1);
+    element.name.local == local_name!("select")
+        && !element.has_attr(local_name!("multiple"))
+        && display_size <= 1
+}
+
+// https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
 // A select without `multiple` and with a display size of one renders as a
 // drop-down box whose shown text is the label of its selected option; an
 // authored <selectedcontent> renders that text itself.
@@ -313,16 +325,7 @@ pub(crate) fn drop_down_select_shown_text(
     select_id: NodeId,
 ) -> Option<String> {
     let select = &nodes[select_id];
-    let element = select.element_data()?;
-    if element.name.local != local_name!("select") || element.has_attr(local_name!("multiple")) {
-        return None;
-    }
-    // https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-size
-    let display_size = element
-        .attr(local_name!("size"))
-        .and_then(|size| size.trim().parse::<u32>().ok())
-        .unwrap_or(1);
-    if display_size > 1 {
+    if !is_drop_down_box(select.element_data()?) {
         return None;
     }
     let mut stack: Vec<NodeId> = select.children.iter().rev().copied().collect();

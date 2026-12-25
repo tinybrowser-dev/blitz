@@ -63,6 +63,19 @@ const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
 /// length: parsing stops at the first non-digit, so `100%` and `100e1` are
 /// 100, `0x100` is 0, and a value with no leading digit is invalid
 /// (<https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-non-negative-integers>).
+// Chromium aligns the border box of a native checkbox or radio button to the line. One with
+// `appearance: none` has no baseline of its own.
+fn toggle_baseline(node: &Node, height: f32) -> Option<f32> {
+    use style::values::specified::box_::Appearance;
+    let element = node.element_data()?;
+    let style = node.primary_styles()?;
+    (element.name.local == local_name!("input")
+        && matches!(element.input_type_keyword().as_str(), "checkbox" | "radio")
+        && !style.writing_mode.is_vertical()
+        && style.get_box().appearance != Appearance::None)
+        .then_some(height)
+}
+
 fn canvas_attribute_size(value: &str) -> Option<f32> {
     let value = value.trim_start();
     let value = value.strip_prefix('+').unwrap_or(value);
@@ -259,6 +272,14 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
+        if let Some(baseline) =
+            toggle_baseline(&self.nodes[dom_node_id(node_id)], output.size.height)
+        {
+            output.baselines = taffy::Baselines {
+                first: Some(baseline),
+                last: Some(baseline),
+            };
+        }
         if inputs.run_mode == RunMode::PerformLayout {
             compute_oof_layout(self, node_id, &mut output);
         }
@@ -485,16 +506,19 @@ impl LayoutPassState<'_> {
                             },
                         );
                     }
-                    if is_textarea && inputs.run_mode == RunMode::PerformLayout {
-                        let pb = {
-                            let style = node.layout_style();
-                            style
-                                .padding()
+                    let vertical = node
+                        .primary_styles()
+                        .is_some_and(|style| style.writing_mode.is_vertical());
+                    let pb = {
+                        let style = node.layout_style();
+                        style
+                            .padding()
+                            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                            + style
+                                .border()
                                 .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                                + style
-                                    .border()
-                                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                        };
+                    };
+                    if is_textarea && inputs.run_mode == RunMode::PerformLayout {
                         let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
                         let doc = &mut *self.doc;
                         let node = &mut doc.nodes[dom_node_id(node_id)];
@@ -509,6 +533,32 @@ impl LayoutPassState<'_> {
                                 &mut doc.layout_ctx,
                             );
                         }
+                    }
+                    if !vertical {
+                        // A field's baseline is that of its line of text, also when it is
+                        // empty. A range control has no text, and Chromium aligns its border
+                        // box to the line.
+                        let baseline = if is_range {
+                            Some(output.size.height)
+                        } else {
+                            let node = &self.doc.nodes[dom_node_id(node_id)];
+                            node.element_data()
+                                .and_then(|el| el.text_input_data())
+                                .and_then(|input| {
+                                    let layout = input.editor.try_layout()?;
+                                    let line = layout.lines().next()?;
+                                    let content_height = output.size.height - pb.vertical_axis_sum();
+                                    Some(
+                                        pb.top
+                                            + input.vertical_centering_offset(content_height)
+                                            + line.metrics().baseline / layout.scale(),
+                                    )
+                                })
+                        };
+                        output.baselines = taffy::Baselines {
+                            first: baseline,
+                            last: baseline,
+                        };
                     }
                     return output;
                 }

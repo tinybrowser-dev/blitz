@@ -86,12 +86,14 @@ input[type="hidden" i] {
 }
 
 input[type="checkbox"] {
+    appearance: auto;
     width: 14px;
     height: 14px;
     margin: 3px 3px 3px 4px;
 }
 
 input[type="radio"] {
+    appearance: auto;
     width: 14px;
     height: 14px;
     border-radius: 14px;

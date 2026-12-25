@@ -23,6 +23,7 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
 use stylo_taffy::StyleFlags;
 
 use crate::layout::LayoutPassState;
+use crate::layout::inline::is_drop_down_box;
 use crate::layout::resolve_calc_value;
 use crate::node::InlineLayoutBoxKind;
 use crate::text::parley::stylo_to_parley;
@@ -651,8 +652,18 @@ impl LayoutPassState<'_> {
                         .flags
                         .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
                 let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
+                // Chromium aligns an inline textarea by its bottom margin edge and a text
+                // field by its text, whatever either's `overflow` is.
+                let element = self.nodes[NodeId::from_u64(ibox.id)].element_data();
+                let synthesizes_baseline = if element
+                    .is_some_and(|el| el.name.local == markup5ever::local_name!("textarea"))
+                {
+                    true
+                } else {
+                    is_block_axis_scroll_container && !element.is_some_and(|el| el.is_text_field())
+                };
                 let exports_baseline = !(contain_layout
-                    || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
+                    || (baseline_source == BaselineSource::Auto && synthesizes_baseline));
                 let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
                 drop(style);
 
@@ -1208,12 +1219,18 @@ impl LayoutPassState<'_> {
         // the block axis. Floats are positioned relative to the formatting context and are not
         // moved. The offset is stored on the text layout for painting and hit-testing.
         let align_content = BlockContainerStyle::align_content(&self.nodes[node_id].layout_style());
-        let block_offset = if align_content.keyword() == taffy::AlignContentKeyword::Normal {
-            0.0
-        } else {
-            let free_space =
-                final_size.height - content_box_inset.vertical_axis_sum() - measured_size.height;
+        let free_space =
+            final_size.height - content_box_inset.vertical_axis_sum() - measured_size.height;
+        let block_offset = if align_content.keyword() != taffy::AlignContentKeyword::Normal {
             taffy::compute_block_align_content_offset(align_content, free_space)
+        } else if self.nodes[node_id]
+            .element_data()
+            .is_some_and(is_drop_down_box)
+        {
+            // A drop-down box centres its text in a box taller than the line.
+            free_space.max(0.0) / 2.0
+        } else {
+            0.0
         };
         if perform_layout {
             inline_layout.block_offset = block_offset;
