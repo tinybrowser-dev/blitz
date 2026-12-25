@@ -560,6 +560,9 @@ pub struct BaseDocument {
     /// the embedder reads it to key its own per-node state
     /// (<https://html.spec.whatwg.org/multipage/images.html#reacting-to-dom-mutations>).
     pub(crate) image_requests: HashMap<NodeId, ImageRequestState>,
+    /// The `<object>` elements naming an image, and whether each was being
+    /// rendered when it last determined what it represents
+    pub(crate) object_elements: HashMap<NodeId, Option<bool>>,
 
     /// The last image update generation handed out. A failure that arrives on a
     /// later turn carries the generation it belongs to, so a request the
@@ -1022,6 +1025,7 @@ impl BaseDocument {
             image_cache: HashMap::new(),
             pending_images: HashMap::new(),
             image_requests: HashMap::new(),
+            object_elements: HashMap::new(),
             image_request_generation: 0,
             pending_style_image_nodes: Vec::new(),
             image_referrers: HashMap::new(),

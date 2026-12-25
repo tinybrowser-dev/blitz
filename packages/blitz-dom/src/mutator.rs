@@ -9,6 +9,7 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::range::Range;
 
+use stylo_taffy::CopyStyleGetters;
 use crate::document::{ImageKey, ImageOutcome, ImageRequestState, ImageRequestStatus};
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
@@ -1921,6 +1922,65 @@ impl BaseDocument {
     }
 }
 
+impl BaseDocument {
+    /// Determines what each new `<object>` represents, and reruns it for one
+    /// that started or stopped being rendered
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
+    pub(crate) fn determine_objects(&mut self) {
+        loop {
+            let nodes = &self.nodes;
+            self.object_elements
+                .retain(|node, _| nodes.contains_key(*node));
+            let stale: Vec<NodeId> = self
+                .object_elements
+                .iter()
+                .filter(|(node, determined)| **determined != Some(self.is_being_rendered(**node)))
+                .map(|(node, _)| *node)
+                .collect();
+            if stale.is_empty() {
+                return;
+            }
+            let mut mutator = DocumentMutator::new(self);
+            for node_id in stale {
+                match mutator.doc.object_elements.get(&node_id) {
+                    Some(None) => {
+                        let being_rendered = mutator.doc.is_being_rendered(node_id);
+                        mutator.determine_object_representation(node_id, being_rendered);
+                    }
+                    Some(Some(_)) => mutator.load_object(node_id),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    // https://html.spec.whatwg.org/multipage/rendering.html#being-rendered
+    fn is_being_rendered(&self, node_id: NodeId) -> bool {
+        let Some(node) = self.nodes.get(node_id) else {
+            return false;
+        };
+        if !node.flags.is_in_document()
+            || node
+                .primary_styles()
+                .is_none_or(|styles| styles.clone_display().is_contents())
+        {
+            return false;
+        }
+        let mut current = Some(node);
+        while let Some(node) = current {
+            if node.is_element()
+                && node
+                    .primary_styles()
+                    .is_none_or(|styles| styles.clone_display().is_none())
+            {
+                return false;
+            }
+            current = node.flat_parent().map(|parent| &self.nodes[parent]);
+        }
+        true
+    }
+}
+
 impl<'doc> DocumentMutator<'doc> {
     pub fn flush(&mut self) {
         if self.recompute_is_animating {
@@ -2863,13 +2923,11 @@ impl<'doc> DocumentMutator<'doc> {
             .fetch(self.doc.id(), request, Box::new(handler));
     }
 
-    /// (Re)determines what an `<object>` represents: the image its `data`
-    /// names, or its children. A resource that would open a child navigable is
-    /// not supported, except SVG, which is rendered as an image
+    /// Reruns the determination of what an `<object>` represents
     /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
     pub(crate) fn load_object(&mut self, target_id: NodeId) {
         let withheld = self.object_withholds_descendants(target_id);
-        self.determine_object_representation(target_id);
+        self.queue_object_determination(target_id);
         if self.object_withholds_descendants(target_id) != withheld {
             self.reload_descendant_objects(target_id);
         }
@@ -2895,30 +2953,33 @@ impl<'doc> DocumentMutator<'doc> {
             })
     }
 
-    fn determine_object_representation(&mut self, target_id: NodeId) {
+    /// The determination is a queued element task that delays the load event.
+    /// Whether the element is being rendered is only known once styles are
+    /// resolved, so the next resolve runs it
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
+    fn queue_object_determination(&mut self, target_id: NodeId) {
         let Some(node) = self.doc.nodes.get(target_id) else {
             return;
         };
-        let data = node
+        let has_image_data = node
             .attr(local_name!("data"))
-            .filter(|data| !data.is_empty() && node.flags.is_in_document())
-            .filter(|_| {
-                node.attr(local_name!("type")).is_none_or(|type_| {
-                    let type_ = type_.trim_ascii();
-                    type_.is_empty()
-                        || type_
-                            .get(..6)
-                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
-                })
+            .is_some_and(|data| !data.is_empty())
+            && node.flags.is_in_document()
+            && node.attr(local_name!("type")).is_none_or(|type_| {
+                let type_ = type_.trim_ascii();
+                type_.is_empty()
+                    || type_
+                        .get(..6)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("image/"))
             })
-            .filter(|_| !self.has_ancestor_without_object_fallback(target_id))
-            .map(str::to_owned);
-        let Some(data) = data else {
-            self.reset_object(target_id);
-            return;
-        };
+            && !self.has_ancestor_without_object_fallback(target_id);
 
         self.reset_object(target_id);
+        if !has_image_data {
+            self.doc.object_elements.remove(&target_id);
+            return;
+        }
+
         self.doc.image_request_generation = self.doc.image_request_generation.wrapping_add(1);
         let generation = self.doc.image_request_generation;
         self.doc.image_requests.insert(
@@ -2939,7 +3000,38 @@ impl<'doc> DocumentMutator<'doc> {
                 delays_load_event: true,
             },
         );
-        let Some(url) = self.doc.resolve_url(&data) else {
+        self.doc.object_elements.insert(target_id, None);
+        self.doc.has_changes = true;
+    }
+
+    /// An `<object>` that is not being rendered represents its children. A
+    /// resource that would open a child navigable is not supported, except
+    /// SVG, which is rendered as an image
+    /// (<https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element>).
+    fn determine_object_representation(&mut self, target_id: NodeId, being_rendered: bool) {
+        self.doc
+            .object_elements
+            .insert(target_id, Some(being_rendered));
+        if !being_rendered {
+            let withheld = self.object_withholds_descendants(target_id);
+            self.reset_object(target_id);
+            if self.object_withholds_descendants(target_id) != withheld {
+                self.reload_descendant_objects(target_id);
+            }
+            return;
+        }
+        let Some(generation) = self
+            .doc
+            .image_requests
+            .get(&target_id)
+            .map(|request| request.generation)
+        else {
+            return;
+        };
+        let url = self.doc.nodes[target_id]
+            .attr(local_name!("data"))
+            .and_then(|data| self.doc.resolve_url(data));
+        let Some(url) = url else {
             let _ = self
                 .doc
                 .tx
