@@ -486,13 +486,16 @@ impl BaseDocument {
     /// CSSOM geometry. `unrounded_layout` itself is left in the placing algorithm's writing mode (see
     /// [`LayoutPassState::physicalise_and_round_layout`]), so the containing-block chain is
     /// physicalised root-down in a single descent, each box in its placer's writing mode and size.
-    pub(crate) fn physical_unrounded_geometry(
+    /// Also says whether the node or a box on its containing-block chain has a transform, which
+    /// this position leaves out.
+    pub(crate) fn chain_geometry(
         &self,
         node_id: crate::NodeId,
-    ) -> (crate::util::Point<f32>, Layout) {
+    ) -> (crate::util::Point<f32>, Layout, bool) {
         // Without a vertical box on the containing-block chain there is nothing to physicalise.
         let mut pos = crate::util::Point { x: 0.0, y: 0.0 };
         let mut has_vertical = false;
+        let mut transformed = false;
         let mut current = Some(node_id);
         while let Some(id) = current {
             let Some(node) = self.nodes.get(id) else {
@@ -506,10 +509,11 @@ impl BaseDocument {
                 pos.y -= node.scroll_offset().y as f32;
             }
             has_vertical |= node.layout_data().writing_mode.is_vertical();
+            transformed |= node.transform().is_some();
             current = node.containing_block();
         }
         if !has_vertical {
-            return (pos, *self.nodes[node_id].unrounded_layout());
+            return (pos, *self.nodes[node_id].unrounded_layout(), transformed);
         }
 
         let root_id = self.try_root_element().map(|root| root.id);
@@ -524,7 +528,7 @@ impl BaseDocument {
         );
         pos.x += layout.location.x;
         pos.y += layout.location.y;
-        (pos, layout)
+        (pos, layout, transformed)
     }
 
     /// Document-relative position, writing mode and physical size of the box that places `node`.

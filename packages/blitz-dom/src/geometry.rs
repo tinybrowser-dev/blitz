@@ -3,6 +3,7 @@
 
 use blitz_traits::node_id::NodeId;
 use kurbo::{Affine, Point, Rect, Vec2};
+use smallvec::{SmallVec, smallvec};
 use taffy::ResolveOrZero as _;
 
 use crate::document::snap_to_layout_unit;
@@ -76,6 +77,16 @@ impl ClientMapping {
 }
 
 impl BaseDocument {
+    /// `node_id`'s document-relative position and unrounded (sub-pixel) layout in physical
+    /// coordinates, without transforms, for CSSOM geometry.
+    pub(crate) fn physical_unrounded_geometry(
+        &self,
+        node_id: NodeId,
+    ) -> (crate::util::Point<f32>, taffy::Layout) {
+        let (position, layout, _) = self.chain_geometry(node_id);
+        (position, layout)
+    }
+
     /// The matrix for the transforms of `node_id` and of those of its ancestors which are below
     /// `stop`, in the coordinates of the untransformed document. `None` when none of them has one.
     /// <https://drafts.csswg.org/css-transforms-1/#transform-rendering>
@@ -106,11 +117,11 @@ impl BaseDocument {
     }
 
     fn client_mapping(&self, node: &Node, transformed: bool) -> ClientMapping {
-        let (position, _) = self.physical_unrounded_geometry(node.id);
+        let (position, _, has_transform) = self.chain_geometry(node.id);
         let scroll = self.client_scroll_offset(node);
         ClientMapping {
             origin: Vec2::new(position.x.into(), position.y.into()),
-            transform: transformed
+            transform: (transformed && has_transform)
                 .then(|| self.ancestor_transform(node.id, None))
                 .flatten(),
             scroll: Vec2::new(scroll.x, scroll.y),
@@ -120,7 +131,7 @@ impl BaseDocument {
     /// The area of each box of `node_id`, in the coordinates of the first box's border box for
     /// a box of its own, and of the inline root's content for a non-atomic inline element or a
     /// text node. Returns the node whose coordinates these are too.
-    fn box_rects(&self, node_id: NodeId, area: BoxArea) -> Option<(&Node, Vec<Rect>)> {
+    fn box_rects(&self, node_id: NodeId, area: BoxArea) -> Option<(&Node, SmallVec<[Rect; 1]>)> {
         let node = self.get_node(node_id)?;
 
         // A text node has no box model: every area of it is the box of its text
@@ -136,7 +147,10 @@ impl BaseDocument {
             let inline_root = node.inline_root_ancestor()?;
             let fragments: Vec<_> = fragments.map(local_rect).collect();
             let count = fragments.len();
-            let [border, padding, margin] = inline_box_edges(node, inline_root);
+            let [border, padding, margin] = match area {
+                BoxArea::Border => [NO_EDGES; 3],
+                _ => inline_box_edges(node, inline_root),
+            };
             let rects = fragments.into_iter().enumerate().map(|(index, rect)| {
                 // https://drafts.csswg.org/css-break-3/#break-decoration — the sides where the box is split have no margin, border or padding
                 let first = index == 0;
@@ -181,12 +195,17 @@ impl BaseDocument {
             &layout.margin.map(|width| f64::from(width)),
             (true, true),
         );
-        Some((node, vec![rect]))
+        Some((node, smallvec![rect]))
     }
 
-    fn boxes(&self, node_id: NodeId, area: BoxArea, transformed: bool) -> Vec<ClientQuad> {
+    fn boxes(
+        &self,
+        node_id: NodeId,
+        area: BoxArea,
+        transformed: bool,
+    ) -> SmallVec<[ClientQuad; 1]> {
         let Some((node, rects)) = self.box_rects(node_id, area) else {
-            return Vec::new();
+            return SmallVec::new();
         };
         let mut mapping = self.client_mapping(node, transformed);
         if node.id != node_id {
@@ -202,24 +221,15 @@ impl BaseDocument {
     /// line box for a non-atomic inline element.
     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
     pub fn node_client_quads(&self, node_id: NodeId, area: BoxArea) -> Vec<ClientQuad> {
-        self.boxes(node_id, area, true)
+        self.boxes(node_id, area, true).into_vec()
     }
 
     /// The bounding rects of the border boxes of `node_id` (CSSOM `getClientRects()`).
     pub fn node_client_rects(&self, node_id: NodeId) -> Vec<BoundingRect> {
-        let fragments = self
-            .get_node(node_id)
-            .and_then(|node| Some((node.inline_root_ancestor()?, node.inline_fragment_boxes()?)));
-        match fragments {
-            Some((inline_root, fragments)) => self
-                .inline_boxes_to_client(inline_root, fragments)
-                .collect(),
-            None => self
-                .boxes(node_id, BoxArea::Border, true)
-                .iter()
-                .map(ClientQuad::bounding_rect)
-                .collect(),
-        }
+        self.boxes(node_id, BoxArea::Border, true)
+            .iter()
+            .map(ClientQuad::bounding_rect)
+            .collect()
     }
 
     /// The union of [`node_client_rects`](Self::node_client_rects).
@@ -300,17 +310,18 @@ impl BaseDocument {
     }
 }
 
+const NO_EDGES: taffy::Rect<f64> = taffy::Rect {
+    left: 0.0,
+    right: 0.0,
+    top: 0.0,
+    bottom: 0.0,
+};
+
 /// The border, padding and margin widths of a non-atomic inline element, which has no layout box
 /// to hold them. Percentages are of the width of its inline root.
 fn inline_box_edges(node: &Node, inline_root: &Node) -> [taffy::Rect<f64>; 3] {
     let Some(styles) = node.primary_styles() else {
-        let none = taffy::Rect {
-            left: 0.0,
-            right: 0.0,
-            top: 0.0,
-            bottom: 0.0,
-        };
-        return [none; 3];
+        return [NO_EDGES; 3];
     };
     let style = stylo_taffy::to_taffy_style(&styles);
     let width = Some(inline_root.final_layout().content_box_width());

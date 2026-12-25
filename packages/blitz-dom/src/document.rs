@@ -5199,12 +5199,15 @@ impl BaseDocument {
 
     /// `node_id`'s document-relative position and unrounded (sub-pixel) layout in physical
     /// coordinates, for CSSOM geometry APIs such as `getBoundingClientRect`.
+    /// Also says whether the node or a box on its containing-block chain has a transform, which
+    /// this position leaves out.
     #[cfg(not(feature = "writing-mode"))]
-    pub(crate) fn physical_unrounded_geometry(
+    pub(crate) fn chain_geometry(
         &self,
         node_id: NodeId,
-    ) -> (crate::util::Point<f32>, taffy::Layout) {
+    ) -> (crate::util::Point<f32>, taffy::Layout, bool) {
         let mut pos = crate::util::Point { x: 0.0, y: 0.0 };
+        let mut transformed = false;
         let mut current = Some(node_id);
         while let Some(id) = current {
             let Some(node) = self.nodes.get(id) else {
@@ -5217,9 +5220,10 @@ impl BaseDocument {
                 pos.x -= node.scroll_offset().x as f32;
                 pos.y -= node.scroll_offset().y as f32;
             }
+            transformed |= node.transform().is_some();
             current = node.containing_block();
         }
-        (pos, *self.nodes[node_id].unrounded_layout())
+        (pos, *self.nodes[node_id].unrounded_layout(), transformed)
     }
 
     /// The page scroll to take off a node's position to get client coordinates. Zero for a
