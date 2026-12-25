@@ -718,8 +718,18 @@ impl LayoutPassState<'_> {
                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                 // we need to store both a min-content and max-content size on each box.
                 let content_sizes = inline_layout.layout.calculate_content_widths();
-                let min_content_width = content_sizes.min / scale;
-                let max_content_width = content_sizes.max / scale;
+                let mut min_content_width = content_sizes.min / scale;
+                let mut max_content_width = content_sizes.max / scale;
+                // A drop-down box is as wide as its label rounded up to a whole pixel, so
+                // that its pixel-snapped width does not depend on where it is placed. Chromium:
+                // https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/core/layout/layout_box.cc
+                if self.nodes[node_id]
+                    .data
+                    .is_element_with_tag_name(&markup5ever::local_name!("select"))
+                {
+                    min_content_width = min_content_width.ceil();
+                    max_content_width = max_content_width.ceil();
+                }
 
                 #[cfg(feature = "floats")]
                 let float_width = match available_space.width {
