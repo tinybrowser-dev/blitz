@@ -24,7 +24,6 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
 use stylo_taffy::StyleFlags;
 
 use crate::layout::LayoutPassState;
-use crate::layout::inline::is_drop_down_box;
 use crate::layout::resolve_calc_value;
 use crate::node::InlineLayoutBoxKind;
 use crate::text::parley::stylo_to_parley;
@@ -1223,7 +1222,7 @@ impl LayoutPassState<'_> {
             taffy::compute_block_align_content_offset(align_content, free_space)
         } else if self.nodes[node_id]
             .element_data()
-            .is_some_and(is_drop_down_box)
+            .is_some_and(crate::node::ElementData::is_drop_down_box)
         {
             // A drop-down box centres its text in a box taller than the line.
             free_space.max(0.0) / 2.0

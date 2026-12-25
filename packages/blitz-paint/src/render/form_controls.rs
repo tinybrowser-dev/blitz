@@ -49,6 +49,48 @@ impl ElementCx<'_, '_> {
         }
     }
 
+    // The arrow goes in the 16px a drop-down box reserves past its labels.
+    // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+    pub(super) fn draw_drop_down_arrow(&self, scene: &mut impl PaintScene) {
+        if !self.element.is_drop_down_box() || self.style.get_box().appearance == Appearance::None {
+            return;
+        }
+        let content_box = self.frame.content_box();
+        let pixel = self.scale * f64::from(self.style.effective_zoom.value());
+        let reversed = self.style.clone_direction() == Direction::Rtl;
+        let inline_end = |start: f64, end: f64| {
+            if reversed {
+                start + 8.0 * pixel
+            } else {
+                end - 8.0 * pixel
+            }
+        };
+        let center = if self.style.writing_mode.is_vertical() {
+            Point::new(
+                content_box.center().x,
+                inline_end(content_box.y0, content_box.y1),
+            )
+        } else {
+            Point::new(
+                inline_end(content_box.x0, content_box.x1),
+                content_box.center().y,
+            )
+        };
+
+        let mut path = BezPath::new();
+        path.move_to(center + (-3.5 * pixel, -2.0 * pixel));
+        path.line_to(center + (0.0, 1.5 * pixel));
+        path.line_to(center + (3.5 * pixel, -2.0 * pixel));
+        scene.stroke(
+            &Stroke::new(1.5 * pixel),
+            self.transform,
+            self.accent_color(),
+            None,
+            &path,
+            AntiAliasing::Enabled,
+        );
+    }
+
     // https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-range-control
     fn draw_range(&self, scene: &mut impl PaintScene, position: f64) {
         let content_box = self.frame.content_box();

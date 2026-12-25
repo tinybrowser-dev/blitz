@@ -1254,6 +1254,18 @@ impl ElementData {
         matches!(self.special_data, SpecialElementData::CheckboxInput).then(|| self.checkedness())
     }
 
+    // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+    pub fn is_drop_down_box(&self) -> bool {
+        // https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-size
+        let display_size = self
+            .attr(local_name!("size"))
+            .and_then(|size| size.trim().parse::<u32>().ok())
+            .unwrap_or(1);
+        self.name.local == local_name!("select")
+            && !self.has_attr(local_name!("multiple"))
+            && display_size <= 1
+    }
+
     /// Where a range control's value lies between its minimum, 0.0, and its
     /// maximum, 1.0, for the widget painter. `None` for every other element
     /// (<https://html.spec.whatwg.org/multipage/input.html#range-state-(type=range)>).

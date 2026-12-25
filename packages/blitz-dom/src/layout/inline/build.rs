@@ -56,7 +56,9 @@ pub(crate) fn build_inline_layout_into(
         .unwrap_or(CaseTransform::NONE);
 
     // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
-    let drop_down = root_node.element_data().is_some_and(is_drop_down_box);
+    let drop_down = root_node
+        .element_data()
+        .is_some_and(crate::node::ElementData::is_drop_down_box);
     // The labels are shaped as lines of one layout, whose widest line is the widest label.
     // https://drafts.csswg.org/css-contain-2/#containment-size
     let contains_size = root_node_style.as_deref().is_some_and(|style| {
@@ -347,18 +349,6 @@ fn has_text(nodes: &crate::NodeTree, node: &crate::Node) -> bool {
 }
 
 // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
-pub(crate) fn is_drop_down_box(element: &crate::node::ElementData) -> bool {
-    // https://html.spec.whatwg.org/multipage/form-elements.html#dom-select-size
-    let display_size = element
-        .attr(local_name!("size"))
-        .and_then(|size| size.trim().parse::<u32>().ok())
-        .unwrap_or(1);
-    element.name.local == local_name!("select")
-        && !element.has_attr(local_name!("multiple"))
-        && display_size <= 1
-}
-
-// https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
 // A select without `multiple` and with a display size of one renders as a
 // drop-down box whose shown text is the label of its selected option; an
 // authored <selectedcontent> renders that text itself.
@@ -367,7 +357,7 @@ pub(crate) fn drop_down_select_shown_text(
     select_id: NodeId,
 ) -> Option<String> {
     let select = &nodes[select_id];
-    if !is_drop_down_box(select.element_data()?) {
+    if !select.element_data()?.is_drop_down_box() {
         return None;
     }
     let mut stack: Vec<NodeId> = select.children.iter().rev().copied().collect();
