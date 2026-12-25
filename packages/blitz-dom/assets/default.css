@@ -94,20 +94,23 @@ input[type="hidden" i] {
     display: none !important;
 }
 
-input[type="checkbox"] {
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-checkbox-and-radio-button-widgets,
+   with the box of Chromium's UA sheet. The 13px of a native widget is its intrinsic size, so that
+   `appearance: none` leaves none. */
+input[type="checkbox"],
+input[type="radio"] {
     appearance: auto;
-    width: 14px;
-    height: 14px;
+    border: none;
+    padding: 0;
+    background-color: transparent;
+}
+
+input[type="checkbox"] {
     margin: 3px 3px 3px 4px;
 }
 
 input[type="radio"] {
-    appearance: auto;
-    width: 14px;
-    height: 14px;
-    border-radius: 14px;
-    border: none;
-    margin: 3px 3px 3px 4px;
+    margin: 3px 3px 0 5px;
 }
 
 input,

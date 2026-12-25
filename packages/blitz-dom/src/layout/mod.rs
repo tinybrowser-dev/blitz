@@ -18,6 +18,7 @@ use style::values::generics::column::ColumnCount;
 use style::values::generics::length::{
     LengthPercentageOrAuto as StyloLengthPercentageOrAuto, LengthPercentageOrNormal,
 };
+use style::values::specified::box_::Appearance;
 use stylo_taffy::CopyStyleGetters;
 use stylo_taffy::TaffyStyloStyle;
 use taffy::{
@@ -57,7 +58,6 @@ const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
 // `appearance: none` has no baseline of its own.
 fn toggle_baseline(node: &Node, height: f32) -> Option<f32> {
     use style::values::computed::Contain;
-    use style::values::specified::box_::Appearance;
     let element = node.element_data()?;
     let style = node.primary_styles()?;
     (element.name.local == local_name!("input")
@@ -575,32 +575,28 @@ impl LayoutPassState<'_> {
                     return output;
                 }
 
-                if *element_data.name.local == *"input" {
-                    match element_data.attr(local_name!("type")) {
+                if element_data.name.local == local_name!("input") {
+                    match element_data.input_type_keyword().as_str() {
                         // if the input type is hidden, hide it
-                        Some("hidden") => {
+                        "hidden" => {
                             return taffy::LayoutOutput::HIDDEN;
                         }
-                        Some("checkbox") => {
+                        // https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-checkbox-and-radio-button-widgets
+                        "checkbox" | "radio" => {
+                            let side = node.primary_styles().map_or(0.0, |style| {
+                                if style.get_box().appearance == Appearance::None {
+                                    0.0
+                                } else {
+                                    13.0 * style.effective_zoom.value()
+                                }
+                            });
                             return compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
                                 resolve_calc_value,
-                                |_known_size, _available_space| {
-                                    let size = node.layout_style().size();
-                                    let width = size.width.resolve_or_zero(
-                                        inputs.parent_size.width,
-                                        resolve_calc_value,
-                                    );
-                                    let height = size.height.resolve_or_zero(
-                                        inputs.parent_size.height,
-                                        resolve_calc_value,
-                                    );
-                                    let min_size = width.min(height);
-                                    taffy::Size {
-                                        width: min_size,
-                                        height: min_size,
-                                    }
+                                |_known_size, _available_space| taffy::Size {
+                                    width: side,
+                                    height: side,
                                 },
                             );
                         }

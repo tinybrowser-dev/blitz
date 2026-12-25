@@ -3,12 +3,15 @@ use crate::color::{Color, ToColorColor as _};
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::local_name;
-use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, RoundedRect, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
 use peniko::Fill;
+use style::values::specified::box_::Appearance;
 
 impl ElementCx<'_, '_> {
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
-        if self.element.name.local != local_name!("input") {
+        if self.element.name.local != local_name!("input")
+            || self.style.get_box().appearance == Appearance::None
+        {
             return;
         }
         let Some(checked) = self.element.checkbox_input_checked() else {
@@ -16,31 +19,37 @@ impl ElementCx<'_, '_> {
         };
 
         let type_attr = self.node.attr(local_name!("type"));
-        let disabled = self.node.attr(local_name!("disabled")).is_some();
+        // The widget is a square in the middle of the box.
+        let border_box = self.frame.border_box;
+        let side = border_box.width().min(border_box.height());
+        let square = Rect::from_center_size(border_box.center(), (side, side));
+        let scale = side / 16.0;
 
-        // TODO this should be coming from css accent-color, but I couldn't find how to retrieve it
-        let accent_color = if disabled {
+        match type_attr {
+            Some(kind) if kind.eq_ignore_ascii_case("checkbox") => {
+                let transform = self.transform * Affine::translate(square.origin().to_vec2());
+                draw_checkbox(scene, checked, side, transform, self.accent_color(), scale);
+            }
+            Some(kind) if kind.eq_ignore_ascii_case("radio") => {
+                draw_radio_button(
+                    scene,
+                    checked,
+                    square.center(),
+                    self.transform,
+                    self.accent_color(),
+                    scale,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // TODO this should be coming from css accent-color, which stylo only has for Gecko
+    fn accent_color(&self) -> Color {
+        if self.node.attr(local_name!("disabled")).is_some() {
             Color::from_rgba8(209, 209, 209, 255)
         } else {
             self.style.clone_color().as_srgb_color()
-        };
-
-        let width = self.frame.border_box.width();
-        let height = self.frame.border_box.height();
-        let min_dimension = width.min(height);
-        let scale = (min_dimension - 4.0).max(0.0) / 16.0;
-
-        let frame = self.frame.border_box.to_rounded_rect(scale * 2.0);
-
-        match type_attr {
-            Some("checkbox") => {
-                draw_checkbox(scene, checked, frame, self.transform, accent_color, scale);
-            }
-            Some("radio") => {
-                let center = frame.center();
-                draw_radio_button(scene, checked, center, self.transform, accent_color, scale);
-            }
-            _ => {}
         }
     }
 }
@@ -48,11 +57,12 @@ impl ElementCx<'_, '_> {
 fn draw_checkbox(
     scene: &mut impl PaintScene,
     checked: bool,
-    frame: RoundedRect,
+    side: f64,
     transform: Affine,
     accent_color: Color,
     scale: f64,
 ) {
+    let frame = Rect::new(0.0, 0.0, side, side).to_rounded_rect(scale * 2.0);
     if checked {
         scene.fill(
             Fill::NonZero,
@@ -64,11 +74,11 @@ fn draw_checkbox(
         );
         //Tick code derived from masonry
         let mut path = BezPath::new();
-        path.move_to((2.0, 9.0));
-        path.line_to((6.0, 13.0));
-        path.line_to((14.0, 2.0));
+        path.move_to((3.0, 8.5));
+        path.line_to((6.5, 12.0));
+        path.line_to((13.0, 4.0));
 
-        path.apply_affine(Affine::translate(Vec2 { x: 2.0, y: 1.0 }).then_scale(scale));
+        path.apply_affine(Affine::scale(scale));
 
         let style = Stroke {
             width: 2.0 * scale,
@@ -89,12 +99,14 @@ fn draw_checkbox(
             AntiAliasing::Enabled,
         );
     } else {
+        // The one pixel outline stays inside the box.
+        let outline = Rect::new(0.5, 0.5, side - 0.5, side - 0.5).to_rounded_rect(scale * 2.0);
         scene.fill(
             Fill::NonZero,
             transform,
             Color::WHITE,
             None,
-            &frame,
+            &outline,
             AntiAliasing::Enabled,
         );
         scene.stroke(
@@ -102,7 +114,7 @@ fn draw_checkbox(
             transform,
             accent_color,
             None,
-            &frame,
+            &outline,
             AntiAliasing::Enabled,
         );
     }
@@ -117,7 +129,7 @@ fn draw_radio_button(
     scale: f64,
 ) {
     let outer_ring = Circle::new(center, 8.0 * scale);
-    let gap = Circle::new(center, 6.0 * scale);
+    let gap = Circle::new(center, 6.5 * scale);
     let inner_circle = Circle::new(center, 4.0 * scale);
     if checked {
         scene.fill(
