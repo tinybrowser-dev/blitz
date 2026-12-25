@@ -5,6 +5,7 @@ use blitz_dom::CopyStyleGetters;
 use blitz_dom::local_name;
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, Stroke};
 use peniko::Fill;
+use style::computed_values::direction::T as Direction;
 use style::values::specified::box_::Appearance;
 
 impl ElementCx<'_, '_> {
@@ -12,6 +13,10 @@ impl ElementCx<'_, '_> {
         if self.element.name.local != local_name!("input")
             || self.style.get_box().appearance == Appearance::None
         {
+            return;
+        }
+        if let Some(position) = self.element.range_input_position() {
+            self.draw_range(scene, position);
             return;
         }
         let Some(checked) = self.element.checkbox_input_checked() else {
@@ -42,6 +47,67 @@ impl ElementCx<'_, '_> {
             }
             _ => {}
         }
+    }
+
+    // https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-range-control
+    fn draw_range(&self, scene: &mut impl PaintScene, position: f64) {
+        let content_box = self.frame.content_box();
+        // One CSS pixel, in the coordinates of the frame.
+        let pixel = self.scale * f64::from(self.style.effective_zoom.value());
+        let vertical = self.style.writing_mode.is_vertical();
+        let (length, cross) = if vertical {
+            (content_box.height(), content_box.width())
+        } else {
+            (content_box.width(), content_box.height())
+        };
+        let thumb = (16.0 * pixel).min(cross).min(length);
+        if thumb <= 0.0 {
+            return;
+        }
+        // The thumb's center travels the track, half a thumb in from each end.
+        let reversed = self.style.clone_direction() == Direction::Rtl;
+        let fraction = if reversed { 1.0 - position } else { position };
+        let along = thumb / 2.0 + fraction * (length - thumb);
+        let middle = cross / 2.0;
+        let track = (4.0 * pixel).min(cross);
+        let point = |along: f64, across: f64| {
+            if vertical {
+                Point::new(content_box.x0 + across, content_box.y0 + along)
+            } else {
+                Point::new(content_box.x0 + along, content_box.y0 + across)
+            }
+        };
+        let segment = |from: f64, to: f64| {
+            Rect::from_points(
+                point(from, middle - track / 2.0),
+                point(to, middle + track / 2.0),
+            )
+            .to_rounded_rect(track / 2.0)
+        };
+        let filled_from = if reversed { length } else { 0.0 };
+
+        let color = self.accent_color();
+        for (shape, color) in [
+            (segment(0.0, length), Color::from_rgba8(209, 209, 209, 255)),
+            (segment(filled_from, along), color),
+        ] {
+            scene.fill(
+                Fill::NonZero,
+                self.transform,
+                color,
+                None,
+                &shape,
+                AntiAliasing::Enabled,
+            );
+        }
+        scene.fill(
+            Fill::NonZero,
+            self.transform,
+            color,
+            None,
+            &Circle::new(point(along, middle), thumb / 2.0),
+            AntiAliasing::Enabled,
+        );
     }
 
     // TODO this should be coming from css accent-color, which stylo only has for Gecko

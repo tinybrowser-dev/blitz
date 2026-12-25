@@ -216,6 +216,7 @@ input[type="button"] {
 /* https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-range-control,
    with the box of Chromium's UA sheet */
 input[type="range"] {
+    appearance: auto;
     margin: 2px;
     border: none;
     padding: 0;

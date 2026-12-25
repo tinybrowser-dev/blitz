@@ -1254,6 +1254,34 @@ impl ElementData {
         matches!(self.special_data, SpecialElementData::CheckboxInput).then(|| self.checkedness())
     }
 
+    /// Where a range control's value lies between its minimum, 0.0, and its
+    /// maximum, 1.0, for the widget painter. `None` for every other element
+    /// (<https://html.spec.whatwg.org/multipage/input.html#range-state-(type=range)>).
+    pub fn range_input_position(&self) -> Option<f64> {
+        if self.name.local != local_name!("input") || self.input_type_keyword() != "range" {
+            return None;
+        }
+        let number = |text: &str| {
+            text.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.is_finite())
+        };
+        let minimum = self
+            .attr(local_name!("min"))
+            .and_then(number)
+            .unwrap_or(0.0);
+        let maximum = self
+            .attr(local_name!("max"))
+            .and_then(number)
+            .unwrap_or(100.0);
+        if maximum <= minimum {
+            return Some(0.0);
+        }
+        let value = number(self.form_state.value()).unwrap_or(minimum + (maximum - minimum) / 2.0);
+        Some(((value - minimum) / (maximum - minimum)).clamp(0.0, 1.0))
+    }
+
     #[cfg(feature = "file-input")]
     pub fn file_data(&self) -> Option<&FileData> {
         match &self.special_data {
