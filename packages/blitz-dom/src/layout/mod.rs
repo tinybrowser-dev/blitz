@@ -383,13 +383,57 @@ impl LayoutPassState<'_> {
                             height: line_height.max(font_size.unwrap_or(16.0) * 1.2),
                         }
                     };
+                    // A percentage size or maximum is resolved against zero for the
+                    // min-content contribution, per logical axis.
                     // https://drafts.csswg.org/css-sizing-3/#min-content-zero
-                    let compresses = node.primary_styles().is_some_and(|style| {
-                        use style::values::generics::length::{GenericMaxSize, GenericSize};
-                        let position = style.get_position();
-                        matches!(&position.width, GenericSize::LengthPercentage(width) if width.0.has_percentage())
-                            || matches!(&position.max_width, GenericMaxSize::LengthPercentage(width) if width.0.has_percentage())
-                    });
+                    let min_content = {
+                        let style = node.layout_style();
+                        let inset = if style.box_sizing() == BoxSizing::BorderBox {
+                            (style
+                                .padding()
+                                .resolve_or_zero(Some(0.0), resolve_calc_value)
+                                + style
+                                    .border()
+                                    .resolve_or_zero(Some(0.0), resolve_calc_value))
+                            .sum_axes()
+                        } else {
+                            taffy::Size::ZERO
+                        };
+                        let against_zero = |length: taffy::Dimension, inset: f32| {
+                            length
+                                .into_raw()
+                                .uses_percentage()
+                                .then(|| {
+                                    taffy::MaybeResolve::maybe_resolve(
+                                        length,
+                                        Some(0.0),
+                                        resolve_calc_value,
+                                    )
+                                })
+                                .flatten()
+                                .map(|length: f32| (length - inset).max(0.0))
+                        };
+                        let contribution = |intrinsic: f32, size, maximum, inset| {
+                            let preferred = against_zero(size, inset).unwrap_or(intrinsic);
+                            against_zero(maximum, inset)
+                                .map_or(preferred, |maximum| preferred.min(maximum))
+                        };
+                        let (size, maximum) = (style.size(), style.max_size());
+                        taffy::Size {
+                            width: contribution(
+                                intrinsic.width,
+                                size.width,
+                                maximum.width.into(),
+                                inset.width,
+                            ),
+                            height: contribution(
+                                intrinsic.height,
+                                size.height,
+                                maximum.height.into(),
+                                inset.height,
+                            ),
+                        }
+                    };
 
                     let output = compute_leaf_layout(
                         inputs,
@@ -397,10 +441,13 @@ impl LayoutPassState<'_> {
                         resolve_calc_value,
                         |_known_size, available_space| taffy::Size {
                             width: match available_space.width {
-                                AvailableSpace::MinContent if compresses => 0.0,
+                                AvailableSpace::MinContent => min_content.width,
                                 _ => intrinsic.width,
                             },
-                            height: intrinsic.height,
+                            height: match available_space.height {
+                                AvailableSpace::MinContent => min_content.height,
+                                _ => intrinsic.height,
+                            },
                         },
                     );
                     if is_textarea && inputs.run_mode == RunMode::PerformLayout {
