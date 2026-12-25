@@ -915,7 +915,6 @@ struct ElementCx<'dom, 'a> {
     canvas_background_paint_area: Option<Rect>,
 }
 
-/// Converts parley BoundingBox into peniko Rect
 /// The highlights of the selection Blitz tracks itself.
 fn own_selection_highlights(dom: &BaseDocument) -> Highlights {
     let colors = HighlightColors {
@@ -933,6 +932,7 @@ fn own_selection_highlights(dom: &BaseDocument) -> Highlights {
     }
 }
 
+/// Converts parley BoundingBox into peniko Rect
 fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
     peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
 }
