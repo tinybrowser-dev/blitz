@@ -141,6 +141,20 @@ impl TextLayout {
         Some((x, metrics.block_min_coord, bottom))
     }
 
+    /// Where the line text `line` ends without the collapsible spaces that hang at its end,
+    /// which CSS removes there.
+    /// <https://drafts.csswg.org/css-text-3/#white-space-phase-2>
+    pub fn end_without_hanging_spaces(&self, line: std::ops::Range<usize>) -> usize {
+        let mut end = line.end;
+        while end > line.start
+            && self.text.as_bytes()[end - 1] == b' '
+            && self.offset_map.is_collapsible_space(end - 1, ' ')
+        {
+            end -= 1;
+        }
+        end
+    }
+
     /// How far relative positioning moves the content of `node`, an inline box of this layout,
     /// from where the lines place it, in CSS px in the axes of the lines.
     pub fn relative_offset(&self, node: &Node) -> taffy::Point<f32> {

@@ -5360,18 +5360,43 @@ impl BaseDocument {
         let fragments = node.inline_fragment_boxes()?;
         let inline_root = node.inline_root_ancestor()?;
 
-        // Fragment boxes are relative to the inline root's border box.
+        Some(self.inline_boxes_to_client(inline_root, fragments))
+    }
+
+    /// The viewport-relative rects of the part of the text node `node_id` between the byte
+    /// offsets `source` of its text (CSSOM `Range.getClientRects()` semantics).
+    pub fn text_client_rects(
+        &self,
+        node_id: NodeId,
+        source: std::ops::Range<usize>,
+    ) -> Vec<BoundingRect> {
+        let Some(node) = self.get_node(node_id) else {
+            return Vec::new();
+        };
+        let Some(inline_root) = node.text_inline_root() else {
+            return Vec::new();
+        };
+        self.inline_boxes_to_client(inline_root, node.text_fragment_boxes(source).into_iter())
+            .collect()
+    }
+
+    /// Maps boxes relative to the border box of `inline_root` to viewport rects.
+    fn inline_boxes_to_client<'a>(
+        &self,
+        inline_root: &Node,
+        boxes: impl Iterator<Item = taffy::Rect<f32>> + 'a,
+    ) -> impl Iterator<Item = BoundingRect> + 'a {
         let (root_pos, _) = self.physical_unrounded_geometry(inline_root.id);
         let scroll = self.client_scroll_offset(inline_root);
         let origin_x = root_pos.x as f64 - scroll.x;
         let origin_y = root_pos.y as f64 - scroll.y;
 
-        Some(fragments.map(move |rect| BoundingRect {
+        boxes.map(move |rect| BoundingRect {
             x: snap_to_layout_unit(origin_x + rect.left as f64),
             y: snap_to_layout_unit(origin_y + rect.top as f64),
             width: snap_to_layout_unit((rect.right - rect.left) as f64),
             height: snap_to_layout_unit((rect.bottom - rect.top) as f64),
-        }))
+        })
     }
 
     /// The first element in tree order with the given tag name. The root element and

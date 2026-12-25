@@ -15,7 +15,7 @@ use parley::{BreakReason, Cluster, ClusterSide};
 use selectors::matching::ElementSelectorFlags;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use style::computed_values::flex_direction::T as FlexDirection;
@@ -2394,7 +2394,6 @@ impl Node {
         let inline_root = self.inline_root_ancestor()?;
         let inline_layout = inline_root.element_data()?.inline_layout_data.as_ref()?;
         let layout = &inline_layout.layout;
-        let scale = layout.scale();
 
         // Walk up the flat tree from `id` to check whether it is (or is inside) the
         // target node, stopping at the inline root. A shadow host's boxes come from its
@@ -2416,28 +2415,7 @@ impl Node {
             }
         };
 
-        let root_layout = self.physical_unrounded_layout(inline_root);
-        let content_box_inset = root_layout.padding + root_layout.border;
-        let content_box_width = root_layout.content_box_width();
-        let block_offset = inline_layout.block_offset;
-        let relative = inline_layout.relative_offset(self);
-        let to_border_box = move |line_relative: taffy::Rect<f32>| {
-            let rect = inline_root.line_rect_to_content_box(
-                taffy::Rect {
-                    left: relative.x + line_relative.left / scale,
-                    top: relative.y + block_offset + line_relative.top / scale,
-                    right: relative.x + line_relative.right / scale,
-                    bottom: relative.y + block_offset + line_relative.bottom / scale,
-                },
-                content_box_width,
-            );
-            taffy::Rect {
-                left: content_box_inset.left + rect.left,
-                top: content_box_inset.top + rect.top,
-                right: content_box_inset.left + rect.right,
-                bottom: content_box_inset.top + rect.bottom,
-            }
-        };
+        let to_border_box = self.line_rect_to_border_box(inline_root, inline_layout);
 
         fn union(acc: &mut Option<taffy::Rect<f32>>, left: f32, top: f32, right: f32, bottom: f32) {
             *acc = Some(match *acc {
@@ -2514,6 +2492,144 @@ impl Node {
             })
         });
         Some(fragments.chain(empty))
+    }
+
+    /// Maps a rect in the layout units of `inline_layout`, which is `inline_root`'s, to where
+    /// this node is drawn, in CSS px from the root's border box.
+    fn line_rect_to_border_box<'a>(
+        &'a self,
+        inline_root: &'a Node,
+        inline_layout: &'a super::TextLayout,
+    ) -> impl Fn(taffy::Rect<f32>) -> taffy::Rect<f32> + Copy + 'a {
+        let root_layout = self.physical_unrounded_layout(inline_root);
+        let content_box_inset = root_layout.padding + root_layout.border;
+        let content_box_width = root_layout.content_box_width();
+        let scale = inline_layout.layout.scale();
+        let block_offset = inline_layout.block_offset;
+        let relative = inline_layout.relative_offset(self);
+        move |line_relative: taffy::Rect<f32>| {
+            let rect = inline_root.line_rect_to_content_box(
+                taffy::Rect {
+                    left: relative.x + line_relative.left / scale,
+                    top: relative.y + block_offset + line_relative.top / scale,
+                    right: relative.x + line_relative.right / scale,
+                    bottom: relative.y + block_offset + line_relative.bottom / scale,
+                },
+                content_box_width,
+            );
+            taffy::Rect {
+                left: content_box_inset.left + rect.left,
+                top: content_box_inset.top + rect.top,
+                right: content_box_inset.left + rect.right,
+                bottom: content_box_inset.top + rect.bottom,
+            }
+        }
+    }
+
+    /// The inline root whose layout holds the text of this text node.
+    pub fn text_inline_root(&self) -> Option<&Node> {
+        self.with(self.layout_parent.get()?).inline_root_ancestor()
+    }
+
+    /// The boxes of the part of this text node between the byte offsets `source` of its text,
+    /// one for each run of it that is contiguous on a line, in CSS px from the border box of
+    /// [`text_inline_root`](Self::text_inline_root). An empty `source` gives the box of the
+    /// caret at that offset.
+    /// <https://drafts.csswg.org/cssom-view/#dom-range-getclientrects>
+    pub fn text_fragment_boxes(&self, source: Range<usize>) -> Vec<taffy::Rect<f32>> {
+        let Some(inline_root) = self.text_inline_root() else {
+            return Vec::new();
+        };
+        let Some(inline_layout) = inline_root
+            .element_data()
+            .and_then(|element| element.inline_layout_data.as_deref())
+        else {
+            return Vec::new();
+        };
+        let map = &inline_layout.offset_map;
+        let node = self.id.as_u64();
+        let (Some(whole), Some(start), Some(end)) = (
+            map.layout_range(node),
+            map.layout_offset(node, source.start),
+            map.layout_offset(node, source.end),
+        ) else {
+            return Vec::new();
+        };
+        let collapsed = source.is_empty();
+        if whole.start == whole.end || (!collapsed && start >= end) {
+            return Vec::new();
+        }
+        let to_border_box = self.line_rect_to_border_box(inline_root, inline_layout);
+        let mut boxes = Vec::new();
+        for line in inline_layout.layout.lines() {
+            let baseline = line.metrics().baseline;
+            let line_text = line.text_range();
+            let visible_end = inline_layout.end_without_hanging_spaces(line_text.clone());
+            // A caret sits after the character before it, not before the one after it, at the
+            // end of the node's text and in the spaces that hang at the end of a line.
+            let (caret, caret_after) = if start >= whole.end {
+                (whole.end, true)
+            } else if line_text.contains(&start) && start >= visible_end {
+                (visible_end, true)
+            } else {
+                (start, false)
+            };
+            let holds_selection = |cluster: Range<usize>| {
+                if !collapsed {
+                    cluster.start < end.min(visible_end) && cluster.end > start
+                } else if caret_after {
+                    cluster.start < caret && cluster.end >= caret
+                } else {
+                    cluster.contains(&caret)
+                }
+            };
+            let mut current: Option<(taffy::Rect<f32>, bool)> = None;
+            let mut previous_run = None;
+            for item in line.items() {
+                let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                    continue;
+                };
+                let run = glyph_run.run();
+                if previous_run.replace(run.index()) == Some(run.index()) {
+                    continue;
+                }
+                let metrics = run.font_metrics();
+                let is_rtl = run.is_rtl();
+                let mut x = glyph_run.offset();
+                for cluster in run.visual_clusters() {
+                    let left = x;
+                    x += cluster.advance();
+                    if !holds_selection(cluster.text_range()) {
+                        continue;
+                    }
+                    let (left, right) = match (collapsed, caret_after != is_rtl) {
+                        (false, _) => (left, x),
+                        (true, false) => (left, left),
+                        (true, true) => (x, x),
+                    };
+                    let rect = taffy::Rect {
+                        left,
+                        right,
+                        top: baseline - metrics.ascent,
+                        bottom: baseline + metrics.descent,
+                    };
+                    match &mut current {
+                        Some((open, open_rtl))
+                            if *open_rtl == is_rtl && (open.right - rect.left).abs() < 0.5 =>
+                        {
+                            open.right = rect.right;
+                            open.top = open.top.min(rect.top);
+                            open.bottom = open.bottom.max(rect.bottom);
+                        }
+                        _ => {
+                            boxes.extend(current.replace((rect, is_rtl)).map(|(open, _)| open));
+                        }
+                    }
+                }
+            }
+            boxes.extend(current.map(|(open, _)| open));
+        }
+        boxes.into_iter().map(to_border_box).collect()
     }
 
     /// Whether the lines of this inline root run down the page, and if so
