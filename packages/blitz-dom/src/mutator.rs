@@ -1155,9 +1155,18 @@ impl DocumentMutator<'_> {
             });
         // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
         // The drop-down's shown text follows selectedness.
-        if selected
-            && let Some(select) = self.doc.nearest_ancestor_select(node_id, false)
-        {
+        if selected {
+            self.rebuild_select_of(node_id);
+        }
+    }
+
+    /// Rebuild the box of the `select` an option or optgroup belongs to: the box reads their
+    /// labels, and they have no boxes of their own to carry the damage.
+    fn rebuild_select_of(&mut self, node_id: NodeId) {
+        let is_optgroup = self.doc.nodes[node_id]
+            .data
+            .is_element_with_tag_name(&local_name!("optgroup"));
+        if let Some(select) = self.doc.nearest_ancestor_select(node_id, is_optgroup) {
             let node = &mut self.doc.nodes[select];
             node.insert_damage(ALL_DAMAGE);
             node.mark_ancestors_dirty();
@@ -1394,7 +1403,13 @@ impl DocumentMutator<'_> {
         }
         // Mark ancestors dirty so the style traversal visits this subtree.
         node.mark_ancestors_dirty();
+        let labels_a_select = *attr == local_name!("label")
+            && (node.data.is_element_with_tag_name(&local_name!("option"))
+                || node.data.is_element_with_tag_name(&local_name!("optgroup")));
         self.doc.restyle_relative_selector_anchors(node_id);
+        if labels_a_select {
+            self.rebuild_select_of(node_id);
+        }
     }
 
     /// Restyle an in-document element whose child list changed, `changed` being the position

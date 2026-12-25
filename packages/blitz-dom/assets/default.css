@@ -78,6 +78,15 @@ input {
    matches the rendering section's form-control baseline) */
 select {
     display: inline-block;
+    appearance: auto;
+}
+
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+   — a drop-down box, with Chromium's border, clips its label */
+select:not([multiple]):where(:not([size]), [size="0"], [size="1"]) {
+    box-sizing: border-box;
+    border: 1px solid #767676;
+    overflow: clip !important;
 }
 
 /* https://html.spec.whatwg.org/#hidden-elements */

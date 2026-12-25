@@ -566,6 +566,7 @@ fn collect_layout_children_with_wrap(
             && option_shown_text(&doc.nodes, container_node_id)
                 .as_deref()
                 .is_none_or(str::is_empty)
+            && drop_down_select_shown_text(&doc.nodes, container_node_id).is_none()
         {
             return;
         }

@@ -66,12 +66,14 @@ const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
 // Chromium aligns the border box of a native checkbox or radio button to the line. One with
 // `appearance: none` has no baseline of its own.
 fn toggle_baseline(node: &Node, height: f32) -> Option<f32> {
+    use style::values::computed::Contain;
     use style::values::specified::box_::Appearance;
     let element = node.element_data()?;
     let style = node.primary_styles()?;
     (element.name.local == local_name!("input")
         && matches!(element.input_type_keyword().as_str(), "checkbox" | "radio")
         && !style.writing_mode.is_vertical()
+        && !style.clone_contain().contains(Contain::LAYOUT)
         && style.get_box().appearance != Appearance::None)
         .then_some(height)
 }
@@ -509,6 +511,8 @@ impl LayoutPassState<'_> {
                     let vertical = node
                         .primary_styles()
                         .is_some_and(|style| style.writing_mode.is_vertical());
+                    // https://drafts.csswg.org/css-contain-2/#containment-layout
+                    let contains_layout = node.layout_style().contain().suppresses_baseline();
                     let pb = {
                         let style = node.layout_style();
                         style
@@ -534,30 +538,38 @@ impl LayoutPassState<'_> {
                             );
                         }
                     }
-                    if !vertical {
-                        // A field's baseline is that of its line of text, also when it is
-                        // empty. A range control has no text, and Chromium aligns its border
-                        // box to the line.
-                        let baseline = if is_range {
-                            Some(output.size.height)
+                    if !vertical && !contains_layout {
+                        // A field's baselines are those of its lines of text, also when it is
+                        // empty, kept inside the box it scrolls in. A range control has no
+                        // text, and Chromium aligns its border box to the line.
+                        output.baselines = if is_range {
+                            taffy::Baselines {
+                                first: Some(output.size.height),
+                                last: Some(output.size.height),
+                            }
                         } else {
                             let node = &self.doc.nodes[dom_node_id(node_id)];
-                            node.element_data()
-                                .and_then(|el| el.text_input_data())
-                                .and_then(|input| {
-                                    let layout = input.editor.try_layout()?;
-                                    let line = layout.lines().next()?;
-                                    let content_height = output.size.height - pb.vertical_axis_sum();
-                                    Some(
-                                        pb.top
-                                            + input.vertical_centering_offset(content_height)
-                                            + line.metrics().baseline / layout.scale(),
-                                    )
-                                })
-                        };
-                        output.baselines = taffy::Baselines {
-                            first: baseline,
-                            last: baseline,
+                            let input = node.element_data().and_then(|el| el.text_input_data());
+                            let lines = input.and_then(|input| {
+                                let layout = input.editor.try_layout()?;
+                                let content_height = output.size.height - pb.vertical_axis_sum();
+                                let top = pb.top + input.vertical_centering_offset(content_height);
+                                let baseline = |index: usize| {
+                                    let line = layout.get(index)?;
+                                    let baseline = top + line.metrics().baseline / layout.scale();
+                                    Some(baseline.min(output.size.height))
+                                };
+                                // A textarea's last baseline is its bottom edge, as for any
+                                // scroll container.
+                                let last = if is_textarea {
+                                    Some(output.size.height)
+                                } else {
+                                    baseline(layout.len().checked_sub(1)?)
+                                };
+                                Some((baseline(0), last))
+                            });
+                            let (first, last) = lines.unwrap_or_default();
+                            taffy::Baselines { first, last }
                         };
                     }
                     return output;

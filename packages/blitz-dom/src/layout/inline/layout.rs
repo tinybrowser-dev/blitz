@@ -1,7 +1,8 @@
 use blitz_traits::node_id::NodeId;
 use parley::{AlignmentOptions, BreakReason, IndentOptions};
 use smallvec::SmallVec;
-use style::values::specified::box_::{DisplayInside, DisplayOutside};
+use style::properties::ComputedValues;
+use style::values::specified::box_::{Appearance, DisplayInside, DisplayOutside};
 use style::values::{
     computed::{BaselineSource, CSSPixelLength, Contain},
     generics::text::GenericTextIndent,
@@ -710,10 +711,15 @@ impl LayoutPassState<'_> {
             each_line: text_indent.each_line,
             hanging: text_indent.hanging,
         };
+        let drop_down = inline_layout
+            .labels_width
+            .zip(self.nodes[node_id].primary_styles())
+            .map(|(labels_width, style)| DropDownBox::new(labels_width / scale, &style));
+        let start_inset = drop_down.map_or(0.0, |drop_down| drop_down.start_inset);
         // Percentage indents do not contribute to intrinsic widths.
         inline_layout.layout.set_text_indent(
             stylo_taffy::convert::saturating_px(
-                text_indent.length.resolve(CSSPixelLength::new(0.0)).px() * scale,
+                (start_inset + text_indent.length.resolve(CSSPixelLength::new(0.0)).px()) * scale,
             ),
             indent_options,
         );
@@ -729,18 +735,10 @@ impl LayoutPassState<'_> {
                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                 // we need to store both a min-content and max-content size on each box.
                 let content_sizes = inline_layout.layout.calculate_content_widths();
-                let mut min_content_width = content_sizes.min / scale;
-                let mut max_content_width = content_sizes.max / scale;
-                // A drop-down box is as wide as its label rounded up to a whole pixel, so
-                // that its pixel-snapped width does not depend on where it is placed. Chromium:
-                // https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/core/layout/layout_box.cc
-                if self.nodes[node_id]
-                    .data
-                    .is_element_with_tag_name(&markup5ever::local_name!("select"))
-                {
-                    min_content_width = min_content_width.ceil();
-                    max_content_width = max_content_width.ceil();
-                }
+                let (min_content_width, max_content_width) = match drop_down {
+                    Some(drop_down) => (drop_down.width, drop_down.width),
+                    None => (content_sizes.min / scale, content_sizes.max / scale),
+                };
 
                 #[cfg(feature = "floats")]
                 let float_width = match available_space.width {
@@ -899,7 +897,7 @@ impl LayoutPassState<'_> {
             .resolve(CSSPixelLength::new(width.max(0.0)))
             .px();
         inline_layout.layout.set_text_indent(
-            stylo_taffy::convert::saturating_px(resolved_text_indent * scale),
+            stylo_taffy::convert::saturating_px((start_inset + resolved_text_indent) * scale),
             indent_options,
         );
 
@@ -1529,6 +1527,33 @@ impl LayoutPassState<'_> {
                     y: oof_position_inset.top,
                 },
             }),
+        }
+    }
+}
+
+/// The room a drop-down box keeps around its label, as Chromium does when the box has a
+/// native appearance: four pixels before the text, and sixteen after it for the arrow.
+///
+/// <https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/core/layout/layout_box.cc>
+#[derive(Debug, Clone, Copy)]
+struct DropDownBox {
+    /// The content width, in CSS pixels
+    width: f32,
+    start_inset: f32,
+}
+
+impl DropDownBox {
+    fn new(labels_width: f32, style: &ComputedValues) -> Self {
+        let zoom = if style.get_box().appearance == Appearance::None {
+            0.0
+        } else {
+            style.effective_zoom.value()
+        };
+        Self {
+            // Whole pixels, so that the pixel-snapped width does not depend on where the box
+            // is placed.
+            width: labels_width.ceil() + 20.0 * zoom,
+            start_inset: 4.0 * zoom,
         }
     }
 }

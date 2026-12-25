@@ -3,6 +3,7 @@ use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, WhiteSpaceCollapse};
 use style::{
     computed_values::position::T as PositionProperty,
+    values::computed::Contain,
     values::{
         computed::{Display, Float},
         specified::box_::{DisplayInside, DisplayOutside},
@@ -53,6 +54,44 @@ pub(crate) fn build_inline_layout_into(
         .as_deref()
         .map(|s| stylo_to_parley::case_transform(s))
         .unwrap_or(CaseTransform::NONE);
+
+    // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+    let drop_down = root_node.element_data().is_some_and(is_drop_down_box);
+    // The labels are shaped as lines of one layout, whose widest line is the widest label.
+    // https://drafts.csswg.org/css-contain-2/#containment-size
+    let contains_size = root_node_style.as_deref().is_some_and(|style| {
+        style
+            .clone_contain()
+            .intersects(Contain::SIZE | Contain::INLINE_SIZE)
+    });
+    text_layout.labels_width = drop_down.then(|| {
+        let mut style = parley_style.clone();
+        style.white_space_collapse = WhiteSpaceCollapse::Preserve;
+        style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+        let mut builder = InlineBuilder::new(
+            layout_ctx.style_run_builder(font_ctx, scale, true),
+            inline_scratch,
+            style,
+            text_transform.clone(),
+            String::new(),
+        );
+        builder.push_text(
+            inline_context_root_node_id.as_u64(),
+            &if contains_size {
+                String::new()
+            } else {
+                select_labels(nodes, root_node).join("\n")
+            },
+        );
+        let mut layout = parley::Layout::new();
+        builder.build_into(&mut layout);
+        layout.calculate_content_widths().max
+    });
+    let mut parley_style = parley_style;
+    if drop_down {
+        // The box is one line, however narrow it is made.
+        parley_style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+    }
 
     let runs = layout_ctx.style_run_builder(font_ctx, scale, true);
     let mut builder = InlineBuilder::new(
@@ -109,6 +148,9 @@ pub(crate) fn build_inline_layout_into(
     {
         if !text.is_empty() {
             builder.push_text(inline_context_root_node_id.as_u64(), &text);
+        } else if drop_down {
+            // An empty drop-down box is still a line tall, with a baseline.
+            builder.push_text(inline_context_root_node_id.as_u64(), "\u{200B}");
         }
         let (text, offset_map) = builder.build_into(&mut text_layout.layout);
         text_layout.text = text;
@@ -357,6 +399,44 @@ pub(crate) fn drop_down_select_shown_text(
         }
     }
     Some(String::new())
+}
+
+// "The width of the select's labels": every optgroup label, and every option label with its
+// indent, which is Chromium's four spaces.
+// https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
+fn select_labels(nodes: &crate::NodeTree, select: &crate::Node) -> Vec<String> {
+    let mut labels = Vec::new();
+    let mut stack: Vec<(NodeId, bool)> = select
+        .children
+        .iter()
+        .rev()
+        .map(|&child| (child, false))
+        .collect();
+    while let Some((current, grouped)) = stack.pop() {
+        let node = &nodes[current];
+        let Some(element) = node.element_data() else {
+            continue;
+        };
+        if element.name.local == local_name!("option") {
+            let indent = if grouped { "    " } else { "" };
+            labels.push(format!("{indent}{}", option_label(node)));
+            continue;
+        }
+        let is_group = element.name.local == local_name!("optgroup");
+        if is_group && let Some(label) = element.attr(local_name!("label")) {
+            labels.push(label.to_owned());
+        }
+        stack.extend(
+            node.children
+                .iter()
+                .rev()
+                .map(|&child| (child, grouped || is_group)),
+        );
+    }
+    for label in &mut labels {
+        *label = label.replace(['\r', '\n'], " ");
+    }
+    labels
 }
 
 // https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2

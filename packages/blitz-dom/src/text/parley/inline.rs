@@ -66,6 +66,8 @@ pub struct TextLayout {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
+    /// The width of a drop-down box's widest label, in device pixels.
+    pub(crate) labels_width: Option<f32>,
 }
 
 impl TextLayout {
