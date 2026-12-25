@@ -273,6 +273,20 @@ select[size]:not([size="1"]):not([size="0"]) option {
 select[multiple] option:checked,
 select[size]:not([size="1"]):not([size="0"]) option:checked {
     background-color: #cecece;
+    color: #101010;
+}
+
+/* The colors of a focused list box's selection are !important in Chromium's and Firefox's UA
+   sheets, so author declarations do not hide the selection. */
+select[multiple]:focus option:checked,
+select[size]:not([size="1"]):not([size="0"]):focus option:checked {
+    background-color: SelectedItem !important;
+    color: SelectedItemText !important;
+}
+
+select[multiple]:focus option:checked:disabled,
+select[size]:not([size="1"]):not([size="0"]):focus option:checked:disabled {
+    background-color: #cecece !important;
 }
 
 /* https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2 (a group shows its
