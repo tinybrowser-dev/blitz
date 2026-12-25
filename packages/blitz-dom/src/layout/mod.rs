@@ -435,7 +435,7 @@ impl LayoutPassState<'_> {
                         }
                     };
 
-                    let output = compute_leaf_layout(
+                    let mut output = compute_leaf_layout(
                         inputs,
                         &node.layout_style(),
                         resolve_calc_value,
@@ -450,6 +450,27 @@ impl LayoutPassState<'_> {
                             },
                         },
                     );
+                    // A single-line field has nothing to scroll to in the block axis: its line
+                    // is centred, and end padding is not added after it.
+                    if !is_textarea {
+                        let style = node.layout_style();
+                        let border = style
+                            .border()
+                            .resolve_or_zero(inputs.parent_size.width, resolve_calc_value);
+                        let client_height =
+                            (output.size.height - border.vertical_axis_sum()).max(0.0);
+                        let rect = output.scrollable_overflow_rect.rect();
+                        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+                            taffy::Rect {
+                                bottom: rect.bottom.min(client_height),
+                                ..rect
+                            },
+                            taffy::Point {
+                                x: style.direction().is_rtl(),
+                                y: false,
+                            },
+                        );
+                    }
                     if is_textarea && inputs.run_mode == RunMode::PerformLayout {
                         let pb = {
                             let style = node.layout_style();
