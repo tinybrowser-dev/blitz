@@ -199,6 +199,15 @@ input[type="button"] {
     overflow: clip !important;
 }
 
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-range-control,
+   with the box of Chromium's UA sheet */
+input[type="range"] {
+    margin: 2px;
+    border: none;
+    padding: 0;
+    background-color: transparent;
+}
+
 input[type="file"] {
     border: none;
     padding: 0;

@@ -347,7 +347,10 @@ impl LayoutPassState<'_> {
                 // https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-text-entry-widget
                 // https://html.spec.whatwg.org/multipage/rendering.html#the-textarea-element-2
                 let is_textarea = element_data.name.local == local_name!("textarea");
-                if is_textarea || element_data.is_text_field() {
+                // https://html.spec.whatwg.org/multipage/rendering.html#the-input-element-as-a-range-control
+                let is_range = element_data.name.local == local_name!("input")
+                    && element_data.input_type_keyword() == "range";
+                if is_textarea || is_range || element_data.is_text_field() {
                     let number = |name| {
                         element_data.attr(name).and_then(|value| {
                             style::servo::attr::parse_unsigned_integer(value.chars()).ok()
@@ -370,7 +373,18 @@ impl LayoutPassState<'_> {
                     });
                     let scrollbar = node.layout_style().scrollbar_width();
                     let line_height = resolved_line_height.unwrap_or(16.0);
-                    let intrinsic = if is_textarea {
+                    let intrinsic = if is_range {
+                        // Chromium's track length and thumb size. It has no track or thumb
+                        // boxes to take them from here.
+                        // https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/core/layout/layout_box.cc
+                        let zoom = node
+                            .primary_styles()
+                            .map_or(1.0, |style| style.effective_zoom.value());
+                        taffy::Size {
+                            width: 129.0 * zoom,
+                            height: 16.0 * zoom,
+                        }
+                    } else if is_textarea {
                         taffy::Size {
                             width: cols.unwrap_or(20) as f32 * average + scrollbar,
                             height: rows.unwrap_or(2) as f32 * line_height + scrollbar,
