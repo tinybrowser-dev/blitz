@@ -1396,6 +1396,25 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
     ) -> taffy::LayoutOutput {
         let cell = &self.ctx.cells[usize::from(node_id)];
         let node_id = crate::taffy_node_id(cell.node_id);
+        let mut inputs = inputs;
+        // Percentage heights in a cell's content resolve against the cell only when its height,
+        // or the table's, is specified (<https://drafts.csswg.org/css-tables-3/#row-layout>).
+        // Chromium and Gecko also leave them `auto` when only the table's height is specified
+        // and the row did not grow past the cell's content.
+        if inputs.run_mode == taffy::RunMode::PerformLayout
+            && let Some(height) = inputs.known_dimensions.height
+            && cell.style.size.height.tag() != taffy::CompactLength::LENGTH_TAG
+        {
+            inputs.known_dimensions_are_definite.height = !self.ctx.style.size.height.is_auto()
+                && {
+                    let mut measure = inputs;
+                    measure.run_mode = taffy::RunMode::ComputeSize;
+                    measure.axis = taffy::RequestedAxis::Vertical;
+                    measure.known_dimensions.height = None;
+                    measure.available_space.height = taffy::AvailableSpace::MaxContent;
+                    height > self.doc.compute_child_layout(node_id, measure).size.height
+                };
+        }
         self.doc.compute_child_layout(node_id, inputs)
     }
 }

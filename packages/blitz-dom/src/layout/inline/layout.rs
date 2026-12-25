@@ -574,6 +574,12 @@ impl LayoutPassState<'_> {
                 // Anonymous blocks do not establish the containing block for percentages.
                 height: if self.nodes[node_id].is_anonymous() {
                     parent_size.height
+                } else if known_dimensions.height.is_some()
+                    && !inputs.known_dimensions_are_definite.height
+                {
+                    // An indefinite height is not a percentage basis
+                    // (<https://drafts.csswg.org/css-sizing-3/#definite>).
+                    None
                 } else {
                     available_space.height.into_option()
                 },
