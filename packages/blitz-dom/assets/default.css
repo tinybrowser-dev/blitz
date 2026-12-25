@@ -168,6 +168,28 @@ textarea {
     text-shadow: initial;
 }
 
+input,
+select,
+textarea {
+    text-align: initial;
+}
+
+input:is([type="radio" i], [type="checkbox" i], [type="reset" i], [type="button" i],
+    [type="submit" i], [type="color" i], [type="search" i]),
+select,
+button {
+    box-sizing: border-box;
+}
+
+textarea {
+    display: inline-block;
+}
+
+input[type="image" i] {
+    overflow: clip;
+    overflow-clip-margin: content-box;
+}
+
 /* https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
    (select only has native appearance here) */
 select {
@@ -1153,7 +1175,8 @@ marquee {
     inline-size: -moz-available;
     display: inline-block;
     vertical-align: text-bottom;
-    text-align: start;
+    overflow: hidden;
+    text-align: initial;
 }
 
 marquee:is([direction="up"], [direction="down"]) {
