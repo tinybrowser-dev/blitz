@@ -5206,8 +5206,13 @@ impl BaseDocument {
             let Some(node) = self.nodes.get(id) else {
                 break;
             };
-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
+            pos.x += node.unrounded_layout().location.x;
+            pos.y += node.unrounded_layout().location.y;
+            // A box's scrolling moves its contents, not the box itself.
+            if id != node_id {
+                pos.x -= node.scroll_offset().x as f32;
+                pos.y -= node.scroll_offset().y as f32;
+            }
             current = node.containing_block();
         }
         (pos, *self.nodes[node_id].unrounded_layout())
@@ -5305,31 +5310,10 @@ impl BaseDocument {
         let first = rects.next()?;
         let bounds = rects.fold(first, BoundingRect::union);
 
-        // Resolve the offsetParent from the inline root (the root itself if it is positioned)
-        let inline_root = node.inline_root_ancestor()?;
-
-        // Fragment rects are viewport-relative; convert to document-relative
-        let scroll = self.client_scroll_offset(inline_root);
-        let mut x = first.x + scroll.x;
-        let mut y = first.y + scroll.y;
-
-        let static_element = node.is_statically_positioned();
-        let offset_parent = if inline_root.is_offset_parent(static_element, false) {
-            Some(inline_root)
-        } else {
-            inline_root.offset_parent()
-        };
-        // Make the position relative to the offsetParent's padding edge
-        if let Some(parent) = offset_parent.filter(|parent| !parent.is_static_body()) {
-            let (parent_pos, parent_layout) = self.physical_unrounded_geometry(parent.id);
-            let border = parent_layout.border;
-            x -= (parent_pos.x + border.left) as f64;
-            y -= (parent_pos.y + border.top) as f64;
-        }
-
+        let pos = node.offset_top_left();
         Some(BoundingRect {
-            x,
-            y,
+            x: f64::from(pos.x),
+            y: f64::from(pos.y),
             width: bounds.width,
             height: bounds.height,
         })
@@ -5388,8 +5372,8 @@ impl BaseDocument {
     ) -> impl Iterator<Item = BoundingRect> + 'a {
         let (root_pos, _) = self.physical_unrounded_geometry(inline_root.id);
         let scroll = self.client_scroll_offset(inline_root);
-        let origin_x = root_pos.x as f64 - scroll.x;
-        let origin_y = root_pos.y as f64 - scroll.y;
+        let origin_x = root_pos.x as f64 - inline_root.scroll_offset().x - scroll.x;
+        let origin_y = root_pos.y as f64 - inline_root.scroll_offset().y - scroll.y;
 
         boxes.map(move |rect| BoundingRect {
             x: snap_to_layout_unit(origin_x + rect.left as f64),

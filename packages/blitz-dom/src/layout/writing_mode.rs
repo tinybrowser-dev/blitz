@@ -498,8 +498,13 @@ impl BaseDocument {
             let Some(node) = self.nodes.get(id) else {
                 break;
             };
-            pos.x += node.unrounded_layout().location.x - node.scroll_offset().x as f32;
-            pos.y += node.unrounded_layout().location.y - node.scroll_offset().y as f32;
+            pos.x += node.unrounded_layout().location.x;
+            pos.y += node.unrounded_layout().location.y;
+            // A box's scrolling moves its contents, not the box itself.
+            if id != node_id {
+                pos.x -= node.scroll_offset().x as f32;
+                pos.y -= node.scroll_offset().y as f32;
+            }
             has_vertical |= node.layout_data().writing_mode.is_vertical();
             current = node.containing_block();
         }
@@ -517,8 +522,8 @@ impl BaseDocument {
             placer_size,
             overflow.x.is_scroll_container() || overflow.y.is_scroll_container(),
         );
-        pos.x += layout.location.x - node.scroll_offset().x as f32;
-        pos.y += layout.location.y - node.scroll_offset().y as f32;
+        pos.x += layout.location.x;
+        pos.y += layout.location.y;
         (pos, layout)
     }
 
