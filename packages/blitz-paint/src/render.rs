@@ -1285,6 +1285,7 @@ impl ElementCx<'_, '_> {
             let focussed = self.node.is_focussed();
             let mut highlights = Vec::new();
             if focussed
+                && !input_data.editor.selection_is_collapsed()
                 && let Some((node_id, colors)) = self.context.highlights.text_input
                 && node_id == self.node.id
             {
