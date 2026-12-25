@@ -53,16 +53,6 @@ const DEFAULT_OBJECT_SIZE: taffy::Size<f32> = taffy::Size {
     height: 150.0,
 };
 
-/// The intrinsic dimensions and default object size for a replaced element
-/// whose intrinsic dimensions are determined by its tag: an image with no
-/// loaded resource has no intrinsic dimensions and a zero default object size;
-/// a canvas has an intrinsic size and aspect ratio given by its width/height
-/// attributes (defaulting to 300x150); other replaced elements (video, iframe,
-/// embed) have no intrinsic dimensions and the 300x150 default object size.
-/// A canvas `width`/`height` attribute is a non-negative integer, not a CSS
-/// length: parsing stops at the first non-digit, so `100%` and `100e1` are
-/// 100, `0x100` is 0, and a value with no leading digit is invalid
-/// (<https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-non-negative-integers>).
 // Chromium aligns the border box of a native checkbox or radio button to the line. One with
 // `appearance: none` has no baseline of its own.
 fn toggle_baseline(node: &Node, height: f32) -> Option<f32> {
@@ -78,6 +68,16 @@ fn toggle_baseline(node: &Node, height: f32) -> Option<f32> {
         .then_some(height)
 }
 
+/// The intrinsic dimensions and default object size for a replaced element
+/// whose intrinsic dimensions are determined by its tag: an image with no
+/// loaded resource has no intrinsic dimensions and a zero default object size;
+/// a canvas has an intrinsic size and aspect ratio given by its width/height
+/// attributes (defaulting to 300x150); other replaced elements (video, iframe,
+/// embed) have no intrinsic dimensions and the 300x150 default object size.
+/// A canvas `width`/`height` attribute is a non-negative integer, not a CSS
+/// length: parsing stops at the first non-digit, so `100%` and `100e1` are
+/// 100, `0x100` is 0, and a value with no leading digit is invalid
+/// (<https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-non-negative-integers>).
 fn canvas_attribute_size(value: &str) -> Option<f32> {
     let value = value.trim_start();
     let value = value.strip_prefix('+').unwrap_or(value);
