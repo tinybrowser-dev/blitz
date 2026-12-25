@@ -3183,6 +3183,10 @@ impl<'doc> DocumentMutator<'doc> {
         let Some(data) = node.element_data() else {
             return;
         };
+        // https://html.spec.whatwg.org/multipage/input.html#the-input-element — only an HTML element is a control
+        if data.name.ns != markup5ever::ns!(html) {
+            return;
+        }
 
         let tagname = data.name.local.as_ref();
         let type_attr = data.attr(local_name!("type"));
