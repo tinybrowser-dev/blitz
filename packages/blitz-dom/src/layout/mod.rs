@@ -273,6 +273,10 @@ impl LayoutPassState<'_> {
         inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        let mut inputs = inputs;
+        if inputs.known_dimensions.height.is_none() {
+            inputs.known_dimensions.height = self.list_box_height(dom_node_id(node_id), &inputs);
+        }
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
         if let Some(baseline) =
             toggle_baseline(&self.nodes[dom_node_id(node_id)], output.size.height)
@@ -286,6 +290,82 @@ impl LayoutPassState<'_> {
             compute_oof_layout(self, node_id, &mut output);
         }
         output
+    }
+
+    /// The border-box block size of a list box without one of its own: as many rows as its
+    /// display size
+    /// (<https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2>).
+    fn list_box_height(
+        &self,
+        node_id: DomNodeId,
+        inputs: &taffy::tree::LayoutInput,
+    ) -> Option<f32> {
+        let node = &self.nodes[node_id];
+        let element = node.element_data()?;
+        if element.name.local != local_name!("select") || element.is_drop_down_box() {
+            return None;
+        }
+        let style = self.child_layout_style(node);
+        let resolve_height = |length: taffy::Dimension| {
+            taffy::MaybeResolve::maybe_resolve(
+                length,
+                inputs.parent_size.height,
+                resolve_calc_value,
+            )
+        };
+        if resolve_height(style.size().height).is_some() {
+            return None;
+        }
+        let inset = |style: &stylo_taffy::TaffyStyloStyle<ComputedStyleRef<'_>>| {
+            (style
+                .padding()
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                + style
+                    .border()
+                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value))
+            .vertical_axis_sum()
+        };
+        // https://html.spec.whatwg.org/multipage/form-elements.html#concept-select-size
+        let display_size = element
+            .attr(local_name!("size"))
+            .and_then(|size| size.trim().parse::<u32>().ok())
+            .filter(|size| *size > 0)
+            .unwrap_or(4);
+        // A row is as tall as the first option, or as a line of the select without one.
+        let option = self.first_option_of(node_id).map(|id| &self.nodes[id]);
+        let row = match option {
+            Some(option) => {
+                font_size_and_line_height(option)?.1 + inset(&self.child_layout_style(option))
+            }
+            None => {
+                let zoom = node.primary_styles()?.effective_zoom.value();
+                font_size_and_line_height(node)?.1 + zoom
+            }
+        };
+        let own_inset = inset(&style);
+        let outer = |length: f32| match style.box_sizing() {
+            BoxSizing::BorderBox => length,
+            BoxSizing::ContentBox => length + own_inset,
+        };
+        let mut height = display_size as f32 * row + own_inset;
+        if let Some(maximum) = resolve_height(style.max_size().height.into()) {
+            height = height.min(outer(maximum));
+        }
+        if let Some(minimum) = resolve_height(style.min_size().height.into()) {
+            height = height.max(outer(minimum));
+        }
+        Some(height.max(own_inset))
+    }
+
+    fn first_option_of(&self, node_id: DomNodeId) -> Option<DomNodeId> {
+        self.nodes[node_id].children.iter().find_map(|child| {
+            let element = self.nodes[*child].element_data()?;
+            if element.name.local == local_name!("option") {
+                Some(*child)
+            } else {
+                self.first_option_of(*child)
+            }
+        })
     }
 
     /// The style of a node being laid out *by* the node whose algorithm is currently running,
@@ -317,18 +397,7 @@ impl LayoutPassState<'_> {
         let font_ctx = self.font_ctx.clone();
         let node = &mut self.nodes[dom_node_id(node_id)];
 
-        let font_styles = node.primary_styles().map(|style| {
-            use style::values::computed::font::LineHeight;
-
-            let font_size = style.slow_clone_font_size().used_size().px();
-            let line_height = match style.clone_line_height() {
-                LineHeight::Normal => font_size * 1.2,
-                LineHeight::Number(num) => font_size * num.0,
-                LineHeight::Length(value) => value.0.px(),
-            };
-
-            (font_size, line_height)
-        });
+        let font_styles = font_size_and_line_height(node);
         let font_size = font_styles.map(|s| s.0);
         let resolved_line_height = font_styles.map(|s| s.1);
 
@@ -1354,4 +1423,17 @@ impl Iterator for RefCellChildIter<'_> {
             taffy_node_id(*id)
         })
     }
+}
+
+fn font_size_and_line_height(node: &Node) -> Option<(f32, f32)> {
+    use style::values::computed::font::LineHeight;
+
+    let style = node.primary_styles()?;
+    let font_size = style.slow_clone_font_size().used_size().px();
+    let line_height = match style.clone_line_height() {
+        LineHeight::Normal => font_size * 1.2,
+        LineHeight::Number(number) => font_size * number.0,
+        LineHeight::Length(value) => value.0.px(),
+    };
+    Some((font_size, line_height))
 }

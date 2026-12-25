@@ -254,9 +254,45 @@ option {
 
 /* https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2
    (a select rendered as a list box shows its options as rows) */
+select[multiple],
+select[size]:not([size="1"]):not([size="0"]) {
+    box-sizing: border-box;
+    border: 1px solid #767676;
+    border-radius: 2px;
+    background-color: white;
+    overflow: hidden scroll !important;
+    vertical-align: text-bottom;
+}
+
 select[multiple] option,
 select[size]:not([size="1"]):not([size="0"]) option {
     display: block;
+    padding: 0 2px 1px;
+}
+
+select[multiple] option:checked,
+select[size]:not([size="1"]):not([size="0"]) option:checked {
+    background-color: #cecece;
+}
+
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-select-element-2 (a group shows its
+   label and indents its options) */
+select[multiple] optgroup,
+select[size]:not([size="1"]):not([size="0"]) optgroup {
+    display: block;
+}
+
+select[multiple] optgroup::before,
+select[size]:not([size="1"]):not([size="0"]) optgroup::before {
+    content: attr(label);
+    display: block;
+    padding: 0 2px 1px;
+    font-weight: bold;
+}
+
+select[multiple] optgroup option,
+select[size]:not([size="1"]):not([size="0"]) optgroup option {
+    padding-inline-start: 20px;
 }
 
 source {
