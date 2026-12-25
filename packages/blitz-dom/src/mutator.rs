@@ -1991,6 +1991,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn process_added_subtree(&mut self, node_id: NodeId) {
+        let subtree_root = node_id;
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
@@ -2028,8 +2029,8 @@ impl<'doc> DocumentMutator<'doc> {
             let tag = element.name.local.as_ref();
             match tag {
                 "title" if !in_shadow => self.title_node = Some(node_id),
-                // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — while parsing, the sheet is recorded on pop instead (see `record_style_node`).
-                "style" if !self.defer_style_processing => {
+                // https://html.spec.whatwg.org/multipage/semantics.html#the-style-element — the sheet of a `<style>` the parser inserts is recorded on pop instead (see `record_style_node`). The parser never pops one that came along inside the inserted node, such as in the shadow tree of a custom element constructed before its insertion.
+                "style" if !(self.defer_style_processing && node_id == subtree_root) => {
                     self.style_nodes.insert(node_id);
                 }
                 _ if has_custom_widget => {}
