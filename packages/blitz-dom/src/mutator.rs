@@ -9,7 +9,6 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::range::Range;
 
-use stylo_taffy::CopyStyleGetters;
 use crate::document::{ImageKey, ImageOutcome, ImageRequestState, ImageRequestStatus};
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ImageHandler, ResourceHandler};
@@ -30,6 +29,7 @@ use style::invalidation::element::restyle_hints::RestyleHint;
 use style::stylesheets::OriginSet;
 use style::values::AtomIdent;
 use style_dom::ElementState;
+use stylo_taffy::CopyStyleGetters;
 use thin_vec::ThinVec;
 
 macro_rules! tag_and_attr {
