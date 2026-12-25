@@ -57,7 +57,13 @@ impl AnimationDriver {
         let (now, timestamp) = (*now, *timestamp);
         let mut sets = animations.sets.write();
         for (key, set) in sets.iter_mut() {
-            let node_id = NodeId::from_u64(key.node.id() as u64);
+            // A dropped node's token no longer resolves on 32-bit targets, and nothing can
+            // listen on it any more.
+            let Some(node_id) = nodes.node_for_opaque(key.node) else {
+                set.animations.clear();
+                set.transitions.clear();
+                continue;
+            };
 
             // Drop animations belonging to nodes that are no longer in the
             // document. A removed element is never restyled, so it would never
@@ -71,7 +77,7 @@ impl AnimationDriver {
             if !in_document {
                 // Removing an element cancels its animations and transitions
                 let animation_count = set.animations.len();
-                SetEvents::new(key, timestamp, events).cancel_all(set, animation_count, now);
+                SetEvents::new(node_id, key, timestamp, events).cancel_all(set, animation_count, now);
                 set.animations.clear();
                 set.transitions.clear();
                 continue;
@@ -87,7 +93,7 @@ impl AnimationDriver {
                 animation_counts.insert(key.clone(), set.animations.len());
             }
 
-            let mut set_events = SetEvents::new(key, timestamp, events);
+            let mut set_events = SetEvents::new(node_id, key, timestamp, events);
 
             for animation in set.animations.iter_mut() {
                 // Stylo doesn't use the start time of a paused animation. Keep it at what it
@@ -142,7 +148,12 @@ impl AnimationDriver {
         } = self;
         let mut sets = document.animations.sets.write();
         for (key, set) in sets.iter_mut() {
-            let mut set_events = SetEvents::new(key, timestamp, &mut events);
+            let Some(node_id) = document.nodes.node_for_opaque(key.node) else {
+                set.animations.clear();
+                set.transitions.clear();
+                continue;
+            };
+            let mut set_events = SetEvents::new(node_id, key, timestamp, &mut events);
             let old_animation_count = animation_counts.get(key).copied().unwrap_or(0);
 
             // Drop the animations and transitions of elements which the traversal has just
@@ -150,7 +161,7 @@ impl AnimationDriver {
             // clears). Stylo never cancels these itself, so an infinite animation would keep
             // `has_active_animations` set forever. Doing it here rather than in `advance`
             // cancels them in the same frame as the change.
-            if !is_rendered(document, key) {
+            if !is_rendered(document, node_id) {
                 set_events.cancel_all(set, old_animation_count, now);
                 set.animations.clear();
                 set.transitions.clear();
@@ -211,10 +222,10 @@ impl AnimationDriver {
             if sets.keys().any(|key| key.node == node) {
                 continue;
             }
-            let node_id = NodeId::from_u64(node.id() as u64);
             if let Some(data) = document
                 .nodes
-                .get(node_id)
+                .node_for_opaque(node)
+                .and_then(|node_id| document.nodes.get(node_id))
                 .and_then(|node| node.element_data())
             {
                 data.may_have_animations.store(false, Ordering::Relaxed);
@@ -250,8 +261,7 @@ impl AnimationDriver {
 
 /// Whether the element of an animation set is in the document and generates a box: it has
 /// styles (those in a `display: none` subtree don't), and they aren't `display: none`
-fn is_rendered(document: &BaseDocument, key: &AnimationSetKey) -> bool {
-    let node_id = NodeId::from_u64(key.node.id() as u64);
+fn is_rendered(document: &BaseDocument, node_id: NodeId) -> bool {
     document.nodes.get(node_id).is_some_and(|node| {
         node.flags.is_in_document()
             && node
@@ -295,14 +305,19 @@ struct SetEvents<'a> {
 }
 
 impl<'a> SetEvents<'a> {
-    fn new(key: &AnimationSetKey, timestamp: Timestamp, events: &'a mut Vec<DomEvent>) -> Self {
+    fn new(
+        node_id: NodeId,
+        key: &AnimationSetKey,
+        timestamp: Timestamp,
+        events: &'a mut Vec<DomEvent>,
+    ) -> Self {
         let pseudo_element = key
             .pseudo_element
             .as_ref()
             .map(|pseudo| pseudo.to_css_string())
             .unwrap_or_default();
         Self {
-            node_id: NodeId::from_u64(key.node.id() as u64),
+            node_id,
             pseudo_element,
             timestamp,
             events,
