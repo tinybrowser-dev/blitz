@@ -53,6 +53,7 @@ pub mod font_face_events;
 mod font_face_match;
 /// Form owners, entry lists, and submission planning.
 pub mod form;
+mod geometry;
 mod highlight;
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
@@ -89,6 +90,7 @@ mod tree;
 mod url;
 
 pub use cssom::{CssRuleInfo, CssomError};
+pub use geometry::{BoxArea, ClientQuad};
 pub use resolved_style::{
     ComputedPseudoElement, css_property_is_supported, parse_computed_pseudo_element,
     parse_transform_matrix, resolved_style_property_names,

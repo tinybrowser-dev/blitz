@@ -539,7 +539,9 @@ fn used_box_values(doc: &BaseDocument, node_id: NodeId) -> HashMap<&'static str,
 
     // Non-atomic inline elements have no layout box of their own: report
     // the bounding rect of their line-box fragments and zero box insets
-    let is_inline_fragment = doc.inline_fragment_rects(node_id).is_some();
+    let is_inline_fragment = doc
+        .get_node(node_id)
+        .is_some_and(|node| node.inline_fragment_boxes().is_some());
     let layout = node.final_layout();
     let (border, padding, margin) = if is_inline_fragment {
         Default::default()

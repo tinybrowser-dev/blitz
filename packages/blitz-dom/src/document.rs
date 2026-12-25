@@ -844,20 +844,24 @@ impl BaseDocument {
         }
         let position = node.absolute_position(0.0, 0.0);
         let size = node.final_layout().size;
+        let rect = self.transformed_below(
+            node_id,
+            None,
+            kurbo::Rect::from_origin_size(
+                (f64::from(position.x), f64::from(position.y)),
+                (f64::from(size.width), f64::from(size.height)),
+            ),
+        );
         let viewport = self.viewport();
         let (logical_width, logical_height) = viewport.logical_size();
         let viewport_width = f64::from(logical_width);
         let viewport_height = f64::from(logical_height);
         let scroll = self.viewport_scroll();
         let margin = viewport_height;
-        let x0 = position.x as f64;
-        let y0 = position.y as f64;
-        let x1 = x0 + size.width as f64;
-        let y1 = y0 + size.height as f64;
-        x1 >= scroll.x - margin
-            && x0 <= scroll.x + viewport_width + margin
-            && y1 >= scroll.y - margin
-            && y0 <= scroll.y + viewport_height + margin
+        rect.x1 >= scroll.x - margin
+            && rect.x0 <= scroll.x + viewport_width + margin
+            && rect.y1 >= scroll.y - margin
+            && rect.y0 <= scroll.y + viewport_height + margin
     }
 }
 
@@ -5221,44 +5225,11 @@ impl BaseDocument {
     /// The page scroll to take off a node's position to get client coordinates. Zero for a
     /// box anchored to the viewport (see [`Node::is_viewport_anchored`]), which does not move
     /// with the page.
-    fn client_scroll_offset(&self, node: &Node) -> crate::Point<f64> {
+    pub(crate) fn client_scroll_offset(&self, node: &Node) -> crate::Point<f64> {
         match node.is_viewport_anchored() {
             true => crate::Point::ZERO,
             false => self.viewport_scroll(),
         }
-    }
-
-    /// Computes the size and position of the `Node` relative to the viewport
-    pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
-        // Non-atomic inline elements have no layout box of their own: return
-        // the union of their per-line-box fragment rects.
-        if let Some(rects) = self.inline_fragment_rects(node_id) {
-            return rects.reduce(BoundingRect::union);
-        }
-
-        let node = self.get_node(node_id)?;
-        let (pos, layout) = self.physical_unrounded_geometry(node_id);
-        // A table with captions is its wrapper box, which holds the caption
-        // boxes above and below the grid
-        // (<https://drafts.csswg.org/css-tables-3/#table-wrapper-box>).
-        let (origin, size) = match node.table_wrapper() {
-            Some((grid_offset, wrapper_size)) => (
-                crate::util::Point {
-                    x: pos.x - grid_offset.x,
-                    y: pos.y - grid_offset.y,
-                },
-                wrapper_size,
-            ),
-            None => (pos, layout.size),
-        };
-        let scroll = self.client_scroll_offset(node);
-
-        Some(BoundingRect {
-            x: snap_to_layout_unit(origin.x as f64 - scroll.x),
-            y: snap_to_layout_unit(origin.y as f64 - scroll.y),
-            width: snap_to_layout_unit(size.width as f64),
-            height: snap_to_layout_unit(size.height as f64),
-        })
     }
 
     /// CSSOM View's `offsetLeft`/`offsetTop`/`offsetWidth`/`offsetHeight` as a single rect:
@@ -5274,7 +5245,7 @@ impl BaseDocument {
         let node = self.get_node(node_id)?;
 
         // Nodes with their own layout box: use it directly
-        let Some(rects) = self.inline_fragment_rects(node_id) else {
+        let Some(fragments) = node.inline_fragment_boxes() else {
             let pos = node.offset_top_left();
             // A table with captions measures as its wrapper box, which starts at
             // the top captions and ends after the grid or the bottom captions.
@@ -5306,80 +5277,18 @@ impl BaseDocument {
         // CSSOM View's offsetLeft/offsetTop use the first box associated with
         // the element, while offsetWidth/offsetHeight cover all of them
         // (<https://drafts.csswg.org/cssom-view/#dom-htmlelement-offsettop>).
-        let mut rects = rects;
-        let first = rects.next()?;
-        let bounds = rects.fold(first, BoundingRect::union);
-
+        let bounds = fragments.reduce(|bounds, rect| taffy::Rect {
+            left: bounds.left.min(rect.left),
+            top: bounds.top.min(rect.top),
+            right: bounds.right.max(rect.right),
+            bottom: bounds.bottom.max(rect.bottom),
+        })?;
         let pos = node.offset_top_left();
         Some(BoundingRect {
             x: f64::from(pos.x),
             y: f64::from(pos.y),
-            width: bounds.width,
-            height: bounds.height,
-        })
-    }
-
-    /// Computes the sizes and positions of the `Node`'s box fragments relative to the
-    /// viewport (CSSOM `getClientRects()` semantics). Nodes with their own layout box
-    /// return a single rect. Non-atomic inline elements (which are laid out as style
-    /// spans within an inline root's text layout) return one rect per line box.
-    pub fn node_client_rects(&self, node_id: NodeId) -> Vec<BoundingRect> {
-        match self.inline_fragment_rects(node_id) {
-            Some(rects) => rects.collect(),
-            None => self.get_client_bounding_rect(node_id).into_iter().collect(),
-        }
-    }
-
-    /// Computes per-line-box fragment rects for a non-atomic inline element by walking
-    /// the containing inline root's text layout. Returns `None` for nodes that have
-    /// their own layout box (which should use `get_client_bounding_rect` instead).
-    pub fn inline_fragment_rects(
-        &self,
-        node_id: NodeId,
-    ) -> Option<impl Iterator<Item = BoundingRect> + '_> {
-        let node = self.get_node(node_id)?;
-
-        // Only non-atomic inline elements lack their own layout box: they are
-        // flattened into the containing inline root's text layout as style spans.
-        let fragments = node.inline_fragment_boxes()?;
-        let inline_root = node.inline_root_ancestor()?;
-
-        Some(self.inline_boxes_to_client(inline_root, fragments))
-    }
-
-    /// The viewport-relative rects of the part of the text node `node_id` between the byte
-    /// offsets `source` of its text (CSSOM `Range.getClientRects()` semantics).
-    pub fn text_client_rects(
-        &self,
-        node_id: NodeId,
-        source: std::ops::Range<usize>,
-    ) -> Vec<BoundingRect> {
-        let Some(node) = self.get_node(node_id) else {
-            return Vec::new();
-        };
-        let Some(inline_root) = node.text_inline_root() else {
-            return Vec::new();
-        };
-        self.inline_boxes_to_client(inline_root, node.text_fragment_boxes(source).into_iter())
-            .collect()
-    }
-
-    /// Maps boxes relative to the border box of `inline_root` to viewport rects.
-    fn inline_boxes_to_client<'a>(
-        &self,
-        inline_root: &Node,
-        boxes: impl Iterator<Item = taffy::Rect<f32>> + 'a,
-    ) -> impl Iterator<Item = BoundingRect> + 'a {
-        let (root_pos, _) = self.physical_unrounded_geometry(inline_root.id);
-        let scroll = self.client_scroll_offset(inline_root);
-        let origin_x = root_pos.x as f64 - inline_root.scroll_offset().x - scroll.x;
-        let origin_y = root_pos.y as f64 - inline_root.scroll_offset().y - scroll.y;
-
-        boxes.map(move |rect| BoundingRect {
-            x: snap_to_layout_unit(origin_x + rect.left as f64),
-            y: snap_to_layout_unit(origin_y + rect.top as f64),
-            width: snap_to_layout_unit((rect.right - rect.left) as f64),
-            height: snap_to_layout_unit((rect.bottom - rect.top) as f64),
+            width: snap_to_layout_unit((bounds.right - bounds.left) as f64),
+            height: snap_to_layout_unit((bounds.bottom - bounds.top) as f64),
         })
     }
 
@@ -5489,19 +5398,19 @@ impl BaseDocument {
         click_count: u16,
     ) -> Option<blitz_traits::events::BlitzSelectEvent> {
         let hit = self.hit(x, y).filter(|hit| hit.node_id == node_id);
-        let scroll = self.viewport_scroll();
         let node = self.get_node(node_id)?;
         let input = node.element_data()?.text_input_data()?;
-        let local = hit.map_or_else(
-            || {
-                let origin = node.absolute_position(0.0, 0.0);
+        let local = match hit {
+            Some(hit) => taffy::Point { x: hit.x, y: hit.y },
+            None => {
+                let point = kurbo::Point::new(x.into(), y.into());
+                let local = self.client_to_local(node_id, point)?;
                 taffy::Point {
-                    x: x + scroll.x as f32 - origin.x,
-                    y: y + scroll.y as f32 - origin.y,
+                    x: local.x as f32,
+                    y: local.y as f32,
                 }
-            },
-            |hit| taffy::Point { x: hit.x, y: hit.y },
-        );
+            }
+        };
         let layout = node.final_layout();
         let (scroll_x, scroll_y) = if input.is_multiline {
             (0.0, input.scroll_offset)
@@ -5517,8 +5426,10 @@ impl BaseDocument {
                 + scroll_y,
         };
 
-        let SpecialElementData::TextInput(input) =
-            &mut self.nodes[node_id].data.downcast_element_mut()?.special_data
+        let SpecialElementData::TextInput(input) = &mut self.nodes[node_id]
+            .data
+            .downcast_element_mut()?
+            .special_data
         else {
             return None;
         };
@@ -5843,7 +5754,7 @@ impl BoundingRect {
 /// Snap a CSSOM geometry value to a 1/64px grid (the precision of Blink's `LayoutUnit`).
 /// Layout values are accumulated in `f32`, so e.g. seven `55/7`-wide flex items would
 /// otherwise end at `55.0000005` and appear to overflow their 55px container.
-fn snap_to_layout_unit(value: f64) -> f64 {
+pub(crate) fn snap_to_layout_unit(value: f64) -> f64 {
     (value * 64.0).round() / 64.0
 }
 

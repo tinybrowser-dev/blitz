@@ -602,9 +602,10 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
         coords: &PointerCoords,
         element: &mut Point<f32>,
     ) {
-        if let Some(rect) = self.doc.inner().get_client_bounding_rect(target) {
-            element.x = coords.client_x - rect.x as f32;
-            element.y = coords.client_y - rect.y as f32;
+        let client = kurbo::Point::new(coords.client_x.into(), coords.client_y.into());
+        if let Some(local) = self.doc.inner().client_to_local(target, client) {
+            element.x = local.x as f32;
+            element.y = local.y as f32;
         }
     }
 

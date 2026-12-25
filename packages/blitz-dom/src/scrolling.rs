@@ -365,7 +365,8 @@ impl BaseDocument {
             layout.scroll_offset = Point::ZERO;
             self.nodes.bump_geometry_generation();
         }
-        self.scroll_animations.abort_smooth(ScrollTarget::Node(node_id));
+        self.scroll_animations
+            .abort_smooth(ScrollTarget::Node(node_id));
     }
 
     pub(crate) fn clamp_viewport_scroll(&mut self) {
@@ -1188,6 +1189,15 @@ impl BaseDocument {
             target.scroll_offset().y as f32,
         );
         let target_size = target.final_layout().size;
+        // https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position
+        let target_rect = self.transformed_below(
+            target_id,
+            Some(container_id),
+            kurbo::Rect::from_origin_size(
+                (f64::from(target_position.x), f64::from(target_position.y)),
+                (f64::from(target_size.width), f64::from(target_size.height)),
+            ),
+        );
         let Some(container) = self.nodes.get(container_id) else {
             return;
         };
@@ -1204,10 +1214,10 @@ impl BaseDocument {
             (scroll.x, scroll.y),
             (client_width, client_height),
             (
-                target_position.x as f64 - (container_position.x + border.left) as f64 - pending.x,
-                target_position.y as f64 - (container_position.y + border.top) as f64 - pending.y,
+                target_rect.x0 - (container_position.x + border.left) as f64 - pending.x,
+                target_rect.y0 - (container_position.y + border.top) as f64 - pending.y,
             ),
-            (target_size.width as f64, target_size.height as f64),
+            (target_rect.width(), target_rect.height()),
             LogicalAxis::block(writing_mode),
             LogicalAxis::inline(writing_mode),
             block,
@@ -1237,6 +1247,15 @@ impl BaseDocument {
             target.scroll_offset().y as f32,
         );
         let target_size = target.final_layout().size;
+        // https://drafts.csswg.org/cssom-view/#determine-the-scroll-into-view-position
+        let target_rect = self.transformed_below(
+            target_id,
+            None,
+            kurbo::Rect::from_origin_size(
+                (f64::from(target_position.x), f64::from(target_position.y)),
+                (f64::from(target_size.width), f64::from(target_size.height)),
+            ),
+        );
         #[cfg(feature = "writing-mode")]
         let writing_mode = self
             .nodes
@@ -1251,11 +1270,8 @@ impl BaseDocument {
         let (x, y) = Self::aligned_offsets(
             (scroll.x, scroll.y),
             (viewport_width, viewport_height),
-            (
-                target_position.x as f64 - pending.x,
-                target_position.y as f64 - pending.y,
-            ),
-            (target_size.width as f64, target_size.height as f64),
+            (target_rect.x0 - pending.x, target_rect.y0 - pending.y),
+            (target_rect.width(), target_rect.height()),
             LogicalAxis::block(writing_mode),
             LogicalAxis::inline(writing_mode),
             block,

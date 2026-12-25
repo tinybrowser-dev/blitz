@@ -18,9 +18,12 @@ pub(crate) fn render_debug_overlay(
     // Non-atomic inline elements have no layout box of their own: they are laid
     // out as style spans within an inline root's text layout and may fragment
     // across multiple line boxes. Highlight each fragment's content box.
-    if let Some(rects) = dom.as_ref().inline_fragment_rects(node_id) {
+    if dom.as_ref().tree()[node_id]
+        .inline_fragment_boxes()
+        .is_some()
+    {
         let fill_color = Color::from_rgba8(66, 144, 245, 128); // blue
-        for r in rects {
+        for r in dom.as_ref().node_client_rects(node_id) {
             let rect = Rect::new(0.0, 0.0, r.width * scale, r.height * scale);
             let translation = Vec2::new(r.x * scale + initial_x, r.y * scale + initial_y);
             scene.fill(
