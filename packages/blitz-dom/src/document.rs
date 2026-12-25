@@ -477,6 +477,8 @@ pub struct BaseDocument {
 
     /// Text selection state (for non-input text)
     pub(crate) text_selection: TextSelection,
+    /// The embedder's highlights, which replace the painting of `text_selection`.
+    pub(crate) highlights: Option<crate::Highlights>,
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
@@ -1062,6 +1064,7 @@ impl BaseDocument {
             resize_observers: HashMap::new(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
+            highlights: None,
             scratch: DocumentScratch::default(),
         };
 

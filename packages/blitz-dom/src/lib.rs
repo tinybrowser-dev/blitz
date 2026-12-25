@@ -53,6 +53,7 @@ pub mod font_face_events;
 mod font_face_match;
 /// Form owners, entry lists, and submission planning.
 pub mod form;
+mod highlight;
 mod html;
 /// Loading of `<iframe>` elements into sub-documents.
 mod iframe;
@@ -155,6 +156,7 @@ pub use style::media_queries::MediaType;
 pub use style::stylist::RegisterCustomPropertyResult;
 pub type SelectorList = selectors::SelectorList<style::selector_parser::SelectorImpl>;
 pub use events::{EventDriver, EventHandler, NoopEventHandler};
+pub use highlight::{HighlightColors, Highlights};
 pub use html::{DummyHtmlParserProvider, HtmlParserProvider};
 pub use util::{Point, decode_font_bytes};
 

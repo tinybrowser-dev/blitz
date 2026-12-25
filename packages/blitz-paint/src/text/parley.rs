@@ -11,13 +11,13 @@ use parley::{
 use peniko::Fill;
 use std::sync::Arc;
 
+use crate::FONT_EMBOLDEN_ENABLED;
 use crate::color::{Color, ToColorColor as _};
 use crate::text_decorations::{
     DecorationRunGeometry, DecorationStackEntry, LineDecoration, ResolvedDecoration,
     ResolvedTextShadow, WinAscentCache, draw_line_text_shadows, flush_line_decorations,
     resolve_decoration_entry,
 };
-use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
 /// Places the lines of an inline layout in its content box, in device pixels.
 #[derive(Clone, Copy)]
@@ -491,15 +491,15 @@ pub(crate) fn glyph_run_rect(glyph_run: &GlyphRun<'_, TextBrush>) -> Rect {
     Rect::new(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
 }
 
-/// Draw selection highlight rectangles for the given byte range in a layout.
+/// Call `rect` with the highlight rectangles of the given byte range in a layout.
 /// Uses Parley's Selection type for accurate geometry calculation.
-pub(crate) fn draw_text_selection(
-    scene: &mut impl PaintScene,
+pub(crate) fn text_selection_rects(
     layout: &Layout<TextBrush>,
     doc: &BaseDocument,
     transforms: LineTransforms<'_>,
     selection_start: usize,
     selection_end: usize,
+    mut push: impl FnMut(Affine, Rect),
 ) {
     let anchor = Cursor::from_byte_index(layout, selection_start, Affinity::Downstream);
     let focus = Cursor::from_byte_index(layout, selection_end, Affinity::Downstream);
@@ -512,15 +512,7 @@ pub(crate) fn draw_text_selection(
         let transform = transforms.of(line.metrics());
         let mut fill = |x0: f64, x1: f64, offset: Vec2| {
             if x0 < x1 {
-                let rect = Rect::new(x0, rect.y0, x1, rect.y1) + offset;
-                scene.fill(
-                    Fill::NonZero,
-                    transform,
-                    SELECTION_COLOR,
-                    None,
-                    &rect,
-                    AntiAliasing::Enabled,
-                );
+                push(transform, Rect::new(x0, rect.y0, x1, rect.y1) + offset);
             }
         };
         // The highlight follows the runs that relative positioning moves.

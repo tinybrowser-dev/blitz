@@ -6,11 +6,12 @@ mod form_controls;
 mod mask;
 
 use blitz_dom::CopyStyleGetters;
+use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
+use crate::CustomWidgetSceneMap;
 use crate::blend::convert_blend_mode;
 use crate::color::{Color, ToColorColor};
 use crate::debug_overlay::render_debug_overlay;
@@ -19,16 +20,16 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, LineTransforms, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
     TextNodeData,
 };
-use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
+use blitz_dom::{BaseDocument, ElementData, HighlightColors, Highlights, Node, NodeId, local_name};
 use blitz_traits::devtools::DevtoolSettings;
 use blitz_traits::events::Point as BlitzPoint;
 
+use style::color::AbsoluteColor;
 use style::values::computed::{BorderCornerRadius, ColorOrAuto};
 use style::{
     properties::{
@@ -42,7 +43,7 @@ use style::{
     },
 };
 
-use kurbo::{self, Affine, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
+use kurbo::{self, Affine, BezPath, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
 use peniko::{self, BlendMode, Fill, ImageData, ImageSampler};
 use style::computed_values::direction::T as Direction;
 use style::computed_values::isolation::T as Isolation;
@@ -138,8 +139,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) layer_manager: LayerManager,
     /// Reusable scratch allocations shared by all text layouts painted for this document.
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
-    /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
-    pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// The embedder's highlights, or else those of Blitz's own selection.
+    pub(crate) highlights: Cow<'dom, Highlights>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -160,11 +161,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         custom_widget_scenes: &'a CustomWidgetSceneMap,
     ) -> Self {
         let scale = dom.viewport().scale_f64();
-        let selection_ranges: HashMap<NodeId, (usize, usize)> = dom
-            .get_text_selection_ranges()
-            .into_iter()
-            .map(|(node_id, start, end)| (node_id, (start, end)))
-            .collect();
+        let highlights = match dom.highlights() {
+            Some(highlights) => Cow::Borrowed(highlights),
+            None => Cow::Owned(own_selection_highlights(dom)),
+        };
 
         let layer_manager = LayerManager::default();
         let root_element_id = dom.try_root_element().map(|el| el.id);
@@ -187,7 +187,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             scrollbar_drag_target: dom.scrollbar_drag_target(),
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
-            selection_ranges,
+            highlights,
             custom_widget_scenes,
             external_sub_documents: None,
         }
@@ -755,6 +755,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_custom_widget(scene);
                                 cx.draw_sub_document(scene);
                                 cx.draw_input(scene);
+                                cx.draw_replaced_highlight(scene);
                                 cx.draw_text_input_text(scene, content_position);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
@@ -915,6 +916,23 @@ struct ElementCx<'dom, 'a> {
 }
 
 /// Converts parley BoundingBox into peniko Rect
+/// The highlights of the selection Blitz tracks itself.
+fn own_selection_highlights(dom: &BaseDocument) -> Highlights {
+    let colors = HighlightColors {
+        background: AbsoluteColor::srgb_legacy(180, 213, 255, 1.0),
+        color: None,
+    };
+    Highlights {
+        text: dom
+            .get_text_selection_ranges()
+            .into_iter()
+            .map(|(node_id, start, end)| (node_id, vec![(start..end, colors)]))
+            .collect(),
+        replaced: Default::default(),
+        text_input: dom.get_focussed_node_id().map(|node_id| (node_id, colors)),
+    }
+}
+
 fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
     peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
 }
@@ -1077,32 +1095,107 @@ impl ElementCx<'_, '_> {
                 self.node.id,
             );
 
-            // Render text selection highlight (if any) using cached selection ranges
-            if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-                crate::text::draw_text_selection(
-                    scene,
+            let mut highlights = Vec::new();
+            for (range, colors) in self
+                .context
+                .highlights
+                .text
+                .get(&self.node.id)
+                .into_iter()
+                .flatten()
+            {
+                let mut path = BezPath::new();
+                crate::text::text_selection_rects(
                     &text_layout.layout,
                     self.context.dom,
                     transforms,
-                    sel_start,
-                    sel_end,
+                    range.start,
+                    range.end,
+                    |transform, rect| path.extend(transform * rect.to_path(0.1)),
                 );
+                highlights.push((path, *colors));
             }
 
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
-            crate::text::stroke_text(
-                scene,
-                text_layout.layout.lines(),
-                self.context.dom,
-                transforms,
-                TextPaintOptions {
-                    scale: self.scale,
-                    brush_override: None,
-                    hint: self.visual_zoom == 1.0,
-                },
-                self.node.id,
-                &mut draw_text_context,
+            self.draw_highlighted_text(scene, &highlights, |scene, brush_override| {
+                crate::text::stroke_text(
+                    scene,
+                    text_layout.layout.lines(),
+                    self.context.dom,
+                    transforms,
+                    TextPaintOptions {
+                        scale: self.scale,
+                        brush_override,
+                        hint: self.visual_zoom == 1.0,
+                    },
+                    self.node.id,
+                    &mut draw_text_context,
+                );
+            });
+        }
+    }
+
+    /// Text with `highlights` behind it, drawn in their colour where they set one.
+    fn draw_highlighted_text<S: PaintScene>(
+        &self,
+        scene: &mut S,
+        highlights: &[(BezPath, HighlightColors)],
+        mut draw_text: impl FnMut(&mut S, Option<Color>),
+    ) {
+        for (path, colors) in highlights {
+            scene.fill(
+                Fill::NonZero,
+                Affine::IDENTITY,
+                colors.background.as_srgb_color(),
+                None,
+                path,
+                AntiAliasing::Enabled,
+            );
+        }
+
+        let recolored = || {
+            highlights
+                .iter()
+                .filter_map(|(path, colors)| colors.color.map(|color| (path, color)))
+        };
+        if recolored().next().is_none() {
+            draw_text(scene, None);
+            return;
+        }
+
+        // Glyphs drawn twice would keep a fringe of their first colour, so the unhighlighted
+        // text is clipped to everything outside the highlights.
+        let mut outside = Rect::new(
+            self.context.initial_x,
+            self.context.initial_y,
+            self.context.initial_x + f64::from(self.context.width),
+            self.context.initial_y + f64::from(self.context.height),
+        )
+        .to_path(0.1);
+        for (path, _) in recolored() {
+            outside.extend(path.iter());
+        }
+        scene.push_clip_layer(Fill::EvenOdd, Affine::IDENTITY, &outside);
+        draw_text(scene, None);
+        scene.pop_layer();
+        for (path, color) in recolored() {
+            scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, path);
+            draw_text(scene, Some(color.as_srgb_color()));
+            scene.pop_layer();
+        }
+    }
+
+    /// The tint over a replaced element that a highlight covers.
+    fn draw_replaced_highlight(&self, scene: &mut impl PaintScene) {
+        if let Some(color) = self.context.highlights.replaced.get(&self.node.id) {
+            scene.fill(
+                Fill::NonZero,
+                self.transform,
+                color.as_srgb_color(),
+                None,
+                &self.frame.content_box(),
+                AntiAliasing::Enabled,
             );
         }
     }
@@ -1189,53 +1282,56 @@ impl ElementCx<'_, '_> {
             let transform = self.transform
                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
 
-            if self.node.is_focussed() {
-                // Render selection/caret
+            let focussed = self.node.is_focussed();
+            let mut highlights = Vec::new();
+            if focussed
+                && let Some((node_id, colors)) = self.context.highlights.text_input
+                && node_id == self.node.id
+            {
+                let mut path = BezPath::new();
                 for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
-                    scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        SELECTION_COLOR,
-                        None,
-                        &convert_rect(rect),
-                        AntiAliasing::Enabled,
-                    );
+                    path.extend(transform * convert_rect(rect).to_path(0.1));
                 }
-                if input_data.editor.selection_is_collapsed()
-                    && let Some(cursor) = input_data.editor.cursor_geometry(1.5)
-                {
-                    let color = self.style.get_inherited_text().color;
-                    let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
-                        ColorOrAuto::Auto => color,
-                        ColorOrAuto::Color(caret_color) => caret_color.resolve_to_absolute(&color),
-                    };
+                highlights.push((path, colors));
+            }
 
-                    scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        caret_color.as_srgb_color(),
-                        None,
-                        &convert_rect(&cursor),
-                        AntiAliasing::Enabled,
-                    );
+            if focussed
+                && input_data.editor.selection_is_collapsed()
+                && let Some(cursor) = input_data.editor.cursor_geometry(1.5)
+            {
+                let color = self.style.get_inherited_text().color;
+                let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
+                    ColorOrAuto::Auto => color,
+                    ColorOrAuto::Color(caret_color) => caret_color.resolve_to_absolute(&color),
                 };
+
+                scene.fill(
+                    Fill::NonZero,
+                    transform,
+                    caret_color.as_srgb_color(),
+                    None,
+                    &convert_rect(&cursor),
+                    AntiAliasing::Enabled,
+                );
             }
 
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
-            crate::text::stroke_text(
-                scene,
-                input_data.editor.try_layout().unwrap().lines(),
-                self.context.dom,
-                LineTransforms::horizontal(transform),
-                TextPaintOptions {
-                    scale: self.scale,
-                    brush_override: None,
-                    hint: self.visual_zoom == 1.0,
-                },
-                self.node.id,
-                &mut draw_text_context,
-            );
+            self.draw_highlighted_text(scene, &highlights, |scene, brush_override| {
+                crate::text::stroke_text(
+                    scene,
+                    input_data.editor.try_layout().unwrap().lines(),
+                    self.context.dom,
+                    LineTransforms::horizontal(transform),
+                    TextPaintOptions {
+                        scale: self.scale,
+                        brush_override,
+                        hint: self.visual_zoom == 1.0,
+                    },
+                    self.node.id,
+                    &mut draw_text_context,
+                );
+            });
         }
     }
 
