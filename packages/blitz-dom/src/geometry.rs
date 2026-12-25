@@ -55,17 +55,12 @@ struct ClientMapping {
 impl ClientMapping {
     fn quad(&self, rect: Rect) -> ClientQuad {
         let rect = rect + self.origin;
-        let corners = [
-            Point::new(rect.x0, rect.y0),
-            Point::new(rect.x1, rect.y0),
-            Point::new(rect.x1, rect.y1),
-            Point::new(rect.x0, rect.y1),
-        ];
-        ClientQuad(corners.map(|corner| {
-            self.transform
-                .map_or(corner, |transform| transform * corner)
-                - self.scroll
-        }))
+        match self.transform {
+            None => ClientQuad(snapped_corners(rect - self.scroll)),
+            Some(transform) => ClientQuad(
+                snapped_corners(rect).map(|corner| transform * corner - self.scroll),
+            ),
+        }
     }
 
     /// From coordinates in the node's border box to client coordinates.
@@ -74,6 +69,20 @@ impl ClientMapping {
             * self.transform.unwrap_or_default()
             * Affine::translate(self.origin)
     }
+}
+
+/// The corners of a layout rectangle, whose position and size are in layout units before any
+/// transform, so that a quad and the bounding rect of the same box agree.
+fn snapped_corners(rect: Rect) -> [Point; 4] {
+    let (x0, y0) = (snap_to_layout_unit(rect.x0), snap_to_layout_unit(rect.y0));
+    let x1 = x0 + snap_to_layout_unit(rect.width());
+    let y1 = y0 + snap_to_layout_unit(rect.height());
+    [
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ]
 }
 
 impl BaseDocument {
